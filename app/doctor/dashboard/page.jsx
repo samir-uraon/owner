@@ -36,6 +36,7 @@ export default function DoctorDashboardPage() {
   }, [session, status, router]);
 
   if (status === "loading" || !session?.user) {
+  
     return(
     <> 
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
@@ -51,7 +52,8 @@ export default function DoctorDashboardPage() {
           </p>
         </div>
       </div>
-      </>);
+      </>
+      );
   }
 
   if (session.user.role !== "doctor") {

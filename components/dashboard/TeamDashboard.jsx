@@ -533,11 +533,16 @@ function TeamProfile({
 }) {
   const isDoctor = role === "doctor";
 
+  // Profile edit state
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+
+  // Separate Weekly Schedule edit state
+  const [editingSchedule, setEditingSchedule] = useState(false);
+  const [savingSchedule, setSavingSchedule] = useState(false);
 
   const [form, setForm] = useState({
     name: "",
@@ -557,14 +562,13 @@ function TeamProfile({
   );
 
   const [holidayDate, setHolidayDate] = useState(getLocalDate());
-  const [holidayDates, setHolidayDates] = useState(() =>
-    Array.isArray(profile?.holidays)
-      ? profile.holidays.filter((date) => date >= getLocalDate()).sort()
-      : []
-  );
+  const [holidayDates, setHolidayDates] = useState(() => {
+    const rawHolidays = profile?.holidays || profile?.holidayDates || [];
+    return Array.isArray(rawHolidays)
+      ? rawHolidays.filter((date) => date >= getLocalDate()).sort()
+      : [];
+  });
   const [savingHolidays, setSavingHolidays] = useState(false);
-
-  
 
   useEffect(() => {
     setForm({
@@ -587,12 +591,13 @@ function TeamProfile({
 
   useEffect(() => {
     const today = getLocalDate();
+    const rawHolidays = profile?.holidays || profile?.holidayDates || [];
     setHolidayDates(
-      Array.isArray(profile?.holidays)
-        ? [...new Set(profile.holidays.filter((date) => date >= today))].sort()
+      Array.isArray(rawHolidays)
+        ? [...new Set(rawHolidays.filter((date) => date >= today))].sort()
         : []
     );
-  }, [profile?.holidays]);
+  }, [profile?.holidays, profile?.holidayDates]);
 
   async function saveHolidayDates(nextDates) {
     setSavingHolidays(true);
@@ -619,9 +624,11 @@ function TeamProfile({
 
       const savedProfile = result?.profile;
       const today = getLocalDate();
+      const rawSavedDates =
+        savedProfile?.holidayDates || savedProfile?.holidays;
 
-      const savedDates = Array.isArray(savedProfile?.holidays)
-        ? savedProfile.holidays.filter((date) => date >= today).sort()
+      const savedDates = Array.isArray(rawSavedDates)
+        ? rawSavedDates.filter((date) => date >= today).sort()
         : [...nextDates].sort();
 
       setHolidayDates(savedDates);
@@ -630,6 +637,7 @@ function TeamProfile({
         const updatedProfile = {
           ...profile,
           ...savedProfile,
+          holidays: savedDates,
         };
 
         onProfileChange?.(updatedProfile);
@@ -697,7 +705,6 @@ function TeamProfile({
     }
 
     const nextDates = [...holidayDates, holidayDate].sort();
-
     saveHolidayDates(nextDates);
   }
 
@@ -705,7 +712,6 @@ function TeamProfile({
     const nextDates = holidayDates.filter(
       (date) => date !== dateToRemove
     );
-
     saveHolidayDates(nextDates);
   }
 
@@ -754,7 +760,9 @@ function TeamProfile({
   }
 
   async function removeDaySlot(day, index) {
-    const updatedSchedule = {
+    const previousSchedule = weeklySchedule;
+
+    const optimisticSchedule = {
       ...weeklySchedule,
       [day]: {
         ...weeklySchedule[day],
@@ -764,31 +772,51 @@ function TeamProfile({
       },
     };
 
-    setWeeklySchedule(updatedSchedule);
-
+    setWeeklySchedule(optimisticSchedule);
     setError("");
     setSuccess("");
 
-    try {
-      const response = await fetch("/api/team/schedule", {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          weeklySchedule: updatedSchedule,
-        }),
-      });
+    // If the slot was only added locally and hasn't been saved to DB yet, skip DELETE API
+    const savedDaySlots = normalizeWeeklySchedule(schedule)[day]?.slots || [];
+    if (index >= savedDaySlots.length) {
+      return;
+    }
 
-      const data = await response.json();
+    try {
+      const response = await fetch(
+        `${API.schedule}?role=${encodeURIComponent(role)}&day=${encodeURIComponent(day)}&slotIndex=${index}`,
+        {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          cache: "no-store",
+          body: JSON.stringify({
+            role,
+            day,
+            slotIndex: index,
+          }),
+        }
+      );
+
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(data.error || "Failed to save schedule");
+        throw new Error(
+          data?.error || data?.message || "Failed to delete schedule slot."
+        );
       }
 
-      setSuccess("Slot removed successfully.");
-    } catch (error) {
-      setError(error.message || "Failed to save schedule.");
+      const normalizedSaved = normalizeWeeklySchedule(
+        data?.schedule || optimisticSchedule
+      );
+
+      setWeeklySchedule(normalizedSaved);
+      onScheduleChange?.(normalizedSaved);
+      toast.success("Slot removed successfully.");
+    } catch (err) {
+      setWeeklySchedule(previousSchedule);
+      setError(err.message || "Failed to delete schedule slot.");
     }
   }
 
@@ -844,8 +872,14 @@ function TeamProfile({
       duration: profile?.duration ?? "",
       services: normalizeTeamServices(profile?.services, profile),
       profileImage: profile?.profileImage || "",
+      businessName: profile?.businessName || "",
     });
+  }
 
+  function cancelEditingSchedule() {
+    setEditingSchedule(false);
+    setError("");
+    setSuccess("");
     setWeeklySchedule(normalizeWeeklySchedule(schedule));
   }
 
@@ -912,7 +946,7 @@ function TeamProfile({
         const slot = slots[index];
         const capacity = Number(slot.capacity);
 
-        if (!slot.open || !slot.close || !slot.checkupStartTime) {
+        if (!slot.open || !slot.close || (isDoctor && !slot.checkupStartTime)) {
           return `${day}, slot ${index + 1}: please select all times.`;
         }
 
@@ -925,17 +959,87 @@ function TeamProfile({
     return "";
   }
 
-  async function saveProfile(event) {
+  async function saveWeeklySchedule(event) {
     event.preventDefault();
 
-    if (saving || uploading) return;
+    if (savingSchedule) return;
 
     const scheduleError = validateSchedule();
-
     if (scheduleError) {
       setError(scheduleError);
       return;
     }
+
+    setSavingSchedule(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const cleanSchedule = Object.fromEntries(
+        DAYS_OF_WEEK.map((day) => [
+          day,
+          {
+            ...weeklySchedule[day],
+            slots: weeklySchedule[day].slots.map((slot) => ({
+              open: slot.open,
+              close: slot.close,
+              checkupStartTime: slot.checkupStartTime,
+              capacity: Number(slot.capacity),
+            })),
+          },
+        ])
+      );
+
+      const response = await fetch(
+        `${API.schedule}?role=${encodeURIComponent(role)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            role,
+            schedule: cleanSchedule,
+          }),
+        }
+      );
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          result?.error ||
+            result?.message ||
+            "Unable to save schedule."
+        );
+      }
+
+      const normalizedSaved = normalizeWeeklySchedule(
+        result?.schedule || cleanSchedule
+      );
+
+      const updatedProfile = {
+        ...profile,
+        schedule: normalizedSaved,
+      };
+
+      setWeeklySchedule(normalizedSaved);
+      onScheduleChange?.(normalizedSaved);
+      onProfileChange?.(updatedProfile);
+      onProfileSaved?.(updatedProfile);
+
+      setEditingSchedule(false);
+      toast.success("Schedule saved successfully");
+    } catch (saveError) {
+      setError(saveError.message || "Unable to save schedule.");
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
+
+  async function saveProfile(event) {
+    event.preventDefault();
+
+    if (saving || uploading) return;
 
     if (!form.name.trim()) {
       setError("Please enter your name.");
@@ -965,21 +1069,6 @@ function TeamProfile({
     setSuccess("");
 
     try {
-      const cleanSchedule = Object.fromEntries(
-        DAYS_OF_WEEK.map((day) => [
-          day,
-          {
-            ...weeklySchedule[day],
-            slots: weeklySchedule[day].slots.map((slot) => ({
-              open: slot.open,
-              close: slot.close,
-              checkupStartTime: slot.checkupStartTime,
-              capacity: Number(slot.capacity),
-            })),
-          },
-        ])
-      );
-
       const staffServices = form.services
         .map((service) => service.name.trim())
         .filter(Boolean);
@@ -991,7 +1080,6 @@ function TeamProfile({
         profileImage: form.profileImage,
         experience:
           form.experience === "" ? null : Number(form.experience),
-        schedule: cleanSchedule,
       };
 
       if (isDoctor) {
@@ -1008,31 +1096,6 @@ function TeamProfile({
         ];
       } else {
         payload.services = staffServices;
-      }
-
-      const scheduleResponse = await fetch(
-        `${API.schedule}?role=${encodeURIComponent(role)}`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          cache: "no-store",
-          body: JSON.stringify({
-            role,
-            schedule: cleanSchedule,
-          }),
-        }
-      );
-
-      const scheduleResult = await scheduleResponse
-        .json()
-        .catch(() => ({}));
-
-      if (!scheduleResponse.ok) {
-        throw new Error(
-          scheduleResult?.error ||
-            scheduleResult?.message ||
-            "Unable to save schedule."
-        );
       }
 
       const profileResponse = await fetch(API.profile, {
@@ -1067,7 +1130,6 @@ function TeamProfile({
         phone: payload.phone,
         profileImage: payload.profileImage,
         experience: payload.experience,
-        schedule: cleanSchedule,
         ...(isDoctor
           ? {
               specialization: payload.specialization,
@@ -1080,12 +1142,11 @@ function TeamProfile({
             }),
       };
 
-      onProfileChange(updatedProfile);
-      onScheduleChange?.(cleanSchedule);
+      onProfileChange?.(updatedProfile);
       onProfileSaved?.(updatedProfile);
 
       setEditing(false);
-      toast.success("Saved Successfully");
+      toast.success("Profile saved successfully");
     } catch (saveError) {
       setError(saveError.message || "Unable to save changes.");
     } finally {
@@ -1158,6 +1219,7 @@ function TeamProfile({
             </div>
           )}
 
+          {/* PROFILE & SERVICES SECTION */}
           {editing ? (
             <form onSubmit={saveProfile} className="mt-7 space-y-8">
               <section>
@@ -1396,150 +1458,6 @@ function TeamProfile({
                 )}
               </section>
 
-              <section className="rounded-2xl border border-slate-200 p-4 sm:p-5">
-                <div>
-                  <h3 className="font-bold text-slate-900">
-                    Weekly schedule
-                  </h3>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Add one or more sessions for each day. Select times using
-                    the dropdowns.
-                  </p>
-                </div>
-
-                <div className="mt-5 space-y-4">
-                  {DAYS_OF_WEEK.map((day) => {
-                    const daySlots = weeklySchedule[day]?.slots || [];
-
-                    return (
-                      <div
-                        key={day}
-                        className="rounded-xl border border-slate-200 p-3 sm:p-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <h4 className="font-bold text-slate-900">
-                              {day}
-                            </h4>
-                            <p className="mt-1 text-xs text-slate-500">
-                              {daySlots.length} session
-                              {daySlots.length === 1 ? "" : "s"}
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => addDaySlot(day)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
-                          >
-                            <Plus size={15} />
-                            Add slot
-                          </button>
-                        </div>
-
-                        {daySlots.length === 0 ? (
-                          <p className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-500">
-                            No sessions scheduled for this day.
-                          </p>
-                        ) : (
-                          <div className="mt-4 space-y-4">
-                            {daySlots.map((slot, index) => (
-                              <div
-                                key={`${day}-${index}`}
-                                className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 sm:p-4"
-                              >
-                                <div className="mb-4 flex items-center justify-between gap-2">
-                                  <p className="text-sm font-semibold text-slate-800">
-                                    Session {index + 1}
-                                  </p>
-
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      removeDaySlot(day, index)
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
-                                  >
-                                    <X size={15} />
-                                    Remove
-                                  </button>
-                                </div>
-
-                                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                                <TimeSelect
-  label="Opening time"
-  value={slot.open}
-  disabled={saving}
-  onChange={(value) => {
-    updateDaySlot(day, index, "open", value);
-
-    // Automatically set checkup start time to opening time
-    updateDaySlot(day, index, "checkupStartTime", value);
-  }}
-/>
-
-                                  <TimeSelect
-                                    label="Closing time"
-                                    value={slot.close}
-                                    disabled={saving}
-                                    onChange={(value) =>
-                                      updateDaySlot(
-                                        day,
-                                        index,
-                                        "close",
-                                        value
-                                      )
-                                    }
-                                  />
-
-                                  {isDoctor && (
-                                    <TimeSelect
-                                      label="Checkup start time"
-                                      value={slot.checkupStartTime}
-                                      disabled={saving}
-                                      onChange={(value) =>
-                                        updateDaySlot(
-                                          day,
-                                          index,
-                                          "checkupStartTime",
-                                          value
-                                        )
-                                      }
-                                    />
-                                  )}
-
-                                  <Field label="Capacity per slot">
-                                    <input
-                                      className={inputClass}
-                                      type="number"
-                                      min="1"
-                                      step="1"
-                                      required
-                                      value={slot.capacity}
-                                      disabled={saving}
-                                      onChange={(event) =>
-                                        updateDaySlot(
-                                          day,
-                                          index,
-                                          "capacity",
-                                          event.target.value === ""
-                                            ? ""
-                                            : Number(event.target.value)
-                                        )
-                                      }
-                                    />
-                                  </Field>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
               <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end">
                 <button
                   type="button"
@@ -1560,7 +1478,7 @@ function TeamProfile({
                   ) : (
                     <Save size={17} />
                   )}
-                  {saving ? "Saving changes..." : "Save changes"}
+                  {saving ? "Saving profile..." : "Save profile"}
                 </button>
               </div>
             </form>
@@ -1729,68 +1647,242 @@ function TeamProfile({
                   )}
                 </section>
               )}
-
-              <section className="rounded-2xl border border-slate-200 p-4 sm:p-5">
-                <h3 className="font-bold text-slate-900">Weekly schedule</h3>
-                <p className="mt-1 text-sm text-slate-500">
-                  Your configured working sessions.
-                </p>
-
-                <div className="mt-4 space-y-3">
-                  {DAYS_OF_WEEK.map((day) => {
-                    const daySlots =
-                      normalizeWeeklySchedule(schedule)[day]?.slots || [];
-
-                    return (
-                      <div
-                        key={day}
-                        className="rounded-xl border border-slate-200 p-4"
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <h4 className="font-semibold text-slate-900">
-                            {day}
-                          </h4>
-                          <span className="text-xs text-slate-500">
-                            {daySlots.length} session
-                            {daySlots.length === 1 ? "" : "s"}
-                          </span>
-                        </div>
-
-                        {daySlots.length === 0 ? (
-                          <p className="mt-2 text-sm text-slate-500">
-                            No sessions scheduled.
-                          </p>
-                        ) : (
-                          <div className="mt-3 space-y-2">
-                            {daySlots.map((slot, index) => (
-                              <div
-                                key={`${day}-${index}`}
-                                className="rounded-lg bg-slate-50 p-3"
-                              >
-                                <p className="text-sm font-semibold text-slate-800">
-                                  {slot.open} – {slot.close}
-                                </p>
-
-                                {isDoctor && (
-                                  <p className="mt-1 text-xs text-slate-500">
-                                    Checkup starts: {slot.checkupStartTime}
-                                  </p>
-                                )}
-
-                                <p className="mt-1 text-xs text-slate-500">
-                                  Capacity: {slot.capacity}
-                                </p>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
             </div>
           )}
+
+          {/* SEPARATE WEEKLY SCHEDULE SECTION */}
+          <section className="mt-6 rounded-2xl border border-slate-200 p-4 sm:p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h3 className="font-bold text-slate-900">Weekly schedule</h3>
+                <p className="mt-1 text-sm text-slate-500">
+                  {editingSchedule
+                    ? "Add one or more sessions for each day. Select times using the dropdowns."
+                    : "Your configured working sessions."}
+                </p>
+              </div>
+
+              {!editingSchedule && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSchedule(true);
+                    setError("");
+                    setSuccess("");
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2.5 text-sm font-semibold text-violet-700 transition hover:bg-violet-100"
+                >
+                  <Pencil size={15} />
+                  Edit schedule
+                </button>
+              )}
+            </div>
+
+            {editingSchedule ? (
+              <form onSubmit={saveWeeklySchedule} className="mt-5 space-y-4">
+                {DAYS_OF_WEEK.map((day) => {
+                  const daySlots = weeklySchedule[day]?.slots || [];
+
+                  return (
+                    <div
+                      key={day}
+                      className="rounded-xl border border-slate-200 p-3 sm:p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h4 className="font-bold text-slate-900">{day}</h4>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {daySlots.length} session
+                            {daySlots.length === 1 ? "" : "s"}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => addDaySlot(day)}
+                          disabled={savingSchedule}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+                        >
+                          <Plus size={15} />
+                          Add slot
+                        </button>
+                      </div>
+
+                      {daySlots.length === 0 ? (
+                        <p className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-500">
+                          No sessions scheduled for this day.
+                        </p>
+                      ) : (
+                        <div className="mt-4 space-y-4">
+                          {daySlots.map((slot, index) => (
+                            <div
+                              key={`${day}-${index}`}
+                              className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 sm:p-4"
+                            >
+                              <div className="mb-4 flex items-center justify-between gap-2">
+                                <p className="text-sm font-semibold text-slate-800">
+                                  Session {index + 1}
+                                </p>
+
+                                <button
+                                  type="button"
+                                  onClick={() => removeDaySlot(day, index)}
+                                  disabled={savingSchedule}
+                                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                >
+                                  <X size={15} />
+                                  Remove
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                                <TimeSelect
+                                  label="Opening time"
+                                  value={slot.open}
+                                  disabled={savingSchedule}
+                                  onChange={(value) => {
+                                    updateDaySlot(day, index, "open", value);
+                                    updateDaySlot(
+                                      day,
+                                      index,
+                                      "checkupStartTime",
+                                      value
+                                    );
+                                  }}
+                                />
+
+                                <TimeSelect
+                                  label="Closing time"
+                                  value={slot.close}
+                                  disabled={savingSchedule}
+                                  onChange={(value) =>
+                                    updateDaySlot(day, index, "close", value)
+                                  }
+                                />
+
+                                {isDoctor && (
+                                  <TimeSelect
+                                    label="Checkup start time"
+                                    value={slot.checkupStartTime}
+                                    disabled={savingSchedule}
+                                    onChange={(value) =>
+                                      updateDaySlot(
+                                        day,
+                                        index,
+                                        "checkupStartTime",
+                                        value
+                                      )
+                                    }
+                                  />
+                                )}
+
+                                <Field label="Capacity per slot">
+                                  <input
+                                    className={inputClass}
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    required
+                                    value={slot.capacity}
+                                    disabled={savingSchedule}
+                                    onChange={(event) =>
+                                      updateDaySlot(
+                                        day,
+                                        index,
+                                        "capacity",
+                                        event.target.value === ""
+                                          ? ""
+                                          : Number(event.target.value)
+                                      )
+                                    }
+                                  />
+                                </Field>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={cancelEditingSchedule}
+                    disabled={savingSchedule}
+                    className="rounded-xl border border-slate-200 px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={savingSchedule}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {savingSchedule ? (
+                      <LoaderCircle size={17} className="animate-spin" />
+                    ) : (
+                      <Save size={17} />
+                    )}
+                    {savingSchedule ? "Saving schedule..." : "Save schedule"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {DAYS_OF_WEEK.map((day) => {
+                  const daySlots =
+                    normalizeWeeklySchedule(schedule)[day]?.slots || [];
+
+                  return (
+                    <div
+                      key={day}
+                      className="rounded-xl border border-slate-200 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <h4 className="font-semibold text-slate-900">{day}</h4>
+                        <span className="text-xs text-slate-500">
+                          {daySlots.length} session
+                          {daySlots.length === 1 ? "" : "s"}
+                        </span>
+                      </div>
+
+                      {daySlots.length === 0 ? (
+                        <p className="mt-2 text-sm text-slate-500">
+                          No sessions scheduled.
+                        </p>
+                      ) : (
+                        <div className="mt-3 space-y-2">
+                          {daySlots.map((slot, index) => (
+                            <div
+                              key={`${day}-${index}`}
+                              className="rounded-lg bg-slate-50 p-3"
+                            >
+                              <p className="text-sm font-semibold text-slate-800">
+                                {slot.open} – {slot.close}
+                              </p>
+
+                              {isDoctor && (
+                                <p className="mt-1 text-xs text-slate-500">
+                                  Checkup starts: {slot.checkupStartTime}
+                                </p>
+                              )}
+
+                              <p className="mt-1 text-xs text-slate-500">
+                                Capacity: {slot.capacity}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
       </div>
     </div>
