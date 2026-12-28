@@ -4,18 +4,26 @@ import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
 
- 
+function jsonError(message, status = 400) {
+  return NextResponse.json({ success: false, message }, { status });
+}
+
 export async function GET(req) {
   try {
     const session = await getAdminSession();
+
     if (!session) {
-      return NextResponse.json({ message: "Unauthorized" }, { status: 403 });
+      return jsonError("Unauthorized", 403);
     }
 
     const { searchParams } = new URL(req.url);
+
     const search = searchParams.get("search")?.trim() || "";
     const page = Math.max(1, Number(searchParams.get("page")) || 1);
-    const limit = Math.min(50, Math.max(1, Number(searchParams.get("limit")) || 20));
+    const limit = Math.min(
+      50,
+      Math.max(1, Number(searchParams.get("limit")) || 20)
+    );
 
     const client = await clientPromise;
     const db = client.db(process.env.MONGODB || "rahul");
@@ -34,7 +42,8 @@ export async function GET(req) {
       : {};
 
     const [data, total] = await Promise.all([
-      users.find(filter)
+      users
+        .find(filter)
         .project({
           password: 0,
           passwordHash: 0,
@@ -46,19 +55,24 @@ export async function GET(req) {
         .skip((page - 1) * limit)
         .limit(limit)
         .toArray(),
+
       users.countDocuments(filter),
     ]);
 
     return NextResponse.json({
       success: true,
+
       users: data.map((user) => ({
         ...user,
         _id: user._id.toString(),
         name: user.name || user.fullName || "Unknown",
         email: user.email || "",
         phone: user.phone || user.mobile || "",
-        status: user.status || (user.isActive === false ? "suspended" : "active"),
+        status:
+          user.status ||
+          (user.isActive === false ? "suspended" : "active"),
       })),
+
       pagination: {
         page,
         limit,
@@ -68,47 +82,66 @@ export async function GET(req) {
     });
   } catch (error) {
     console.error("Admin users GET:", error);
-    return NextResponse.json({ message: "Server error" }, { status: 500 });
+
+    return jsonError("Server error", 500);
   }
 }
 
 export async function PATCH(req) {
   try {
     const session = await getAdminSession();
+
     if (!session) {
-      return NextResponse.json({ message: "Unauthorized" }, { status: 403 });
+      return jsonError("Unauthorized", 403);
     }
 
-    const { id, action } = await req.json();
+    const body = await req.json();
 
-    if (!ObjectId.isValid(id) || !["suspend", "activate"].includes(action)) {
-      return NextResponse.json({ message: "Invalid request" }, { status: 400 });
+    const id = String(body.id || "").trim();
+    const action = String(body.action || "").trim().toLowerCase();
+
+    if (
+      !ObjectId.isValid(id) ||
+      !["suspend", "activate"].includes(action)
+    ) {
+      return jsonError("Invalid request", 400);
     }
 
     const client = await clientPromise;
     const db = client.db(process.env.MONGODB || "rahul");
+    const users = db.collection("users");
 
-    const result = await db.collection("users").updateOne(
+    const suspended = action === "suspend";
+
+    const result = await users.updateOne(
       { _id: new ObjectId(id) },
       {
         $set: {
-          isActive: action === "activate",
-          status: action === "activate" ? "active" : "suspended",
+          isActive: !suspended,
+          status: suspended ? "suspended" : "active",
           updatedAt: new Date(),
         },
       }
     );
 
     if (!result.matchedCount) {
-      return NextResponse.json({ message: "User not found" }, { status: 404 });
+      return jsonError("User not found", 404);
     }
 
     return NextResponse.json({
       success: true,
-      message: `User ${action === "activate" ? "activated" : "suspended"}`,
+      message: suspended
+        ? "User suspended successfully."
+        : "User activated successfully.",
+      user: {
+        id,
+        status: suspended ? "suspended" : "active",
+        isActive: !suspended,
+      },
     });
   } catch (error) {
     console.error("Admin users PATCH:", error);
-    return NextResponse.json({ message: "Server error" }, { status: 500 });
+
+    return jsonError("Server error", 500);
   }
 }

@@ -8,17 +8,31 @@ import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import clientPromise from "@/lib/mongodb";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
+const DATABASE_NAME = "rahul";
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
+
+const ALLOWED_SENDER_ROLES = [
+  "owner",
+  "admin",
+  "staff",
+  "doctor",
+];
 
 // ==========================================
 // WEB PUSH CONFIGURATION
 // ==========================================
 
-const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
-const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY?.trim();
-const vapidSubject = process.env.VAPID_SUBJECT?.trim();
+const vapidPublicKey =
+  process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+
+const vapidPrivateKey =
+  process.env.VAPID_PRIVATE_KEY?.trim();
+
+const vapidSubject =
+  process.env.VAPID_SUBJECT?.trim();
 
 let vapidConfigured = false;
 
@@ -51,14 +65,22 @@ function isValidExpoToken(token) {
 // REMOVE INVALID EXPO TOKENS
 // ==========================================
 
-async function removeInvalidExpoTokens(users, recipient, invalidTokens) {
+async function removeInvalidExpoTokens(
+  users,
+  recipient,
+  invalidTokens
+) {
   if (!invalidTokens.length) return;
+
+  const uniqueTokens = [...new Set(invalidTokens)];
 
   await users.updateOne(
     { _id: recipient._id },
     {
       $pull: {
-        expoPushTokens: { $in: invalidTokens },
+        expoPushTokens: {
+          $in: uniqueTokens,
+        },
       },
     }
   );
@@ -68,7 +90,9 @@ async function removeInvalidExpoTokens(users, recipient, invalidTokens) {
     {
       $pull: {
         expoPushTokens: {
-          token: { $in: invalidTokens },
+          token: {
+            $in: uniqueTokens,
+          },
         },
       },
       $set: {
@@ -82,11 +106,17 @@ async function removeInvalidExpoTokens(users, recipient, invalidTokens) {
 // EXPO PUSH NOTIFICATION
 // ==========================================
 
-async function sendExpoPush(users, recipient, notification) {
+async function sendExpoPush(
+  users,
+  recipient,
+  notification
+) {
   if (recipient.expoPushEnabled !== true) {
     return {
       sent: false,
       sentCount: 0,
+      failedCount: 0,
+      totalTokens: 0,
       reason: "Expo Push is disabled",
     };
   }
@@ -105,18 +135,19 @@ async function sendExpoPush(users, recipient, notification) {
     ),
   ];
 
-  if (tokens.length === 0) {
+  if (!tokens.length) {
     return {
       sent: false,
       sentCount: 0,
+      failedCount: 0,
       totalTokens: 0,
       reason: "No valid Expo push tokens registered",
     };
   }
 
   let sentCount = 0;
-  let invalidTokens = [];
   let failedCount = 0;
+  const invalidTokens = [];
 
   try {
     for (let i = 0; i < tokens.length; i += 100) {
@@ -146,7 +177,7 @@ async function sendExpoPush(users, recipient, notification) {
         signal: AbortSignal.timeout(15000),
       });
 
-      let result;
+      let result = null;
 
       try {
         result = await response.json();
@@ -167,29 +198,33 @@ async function sendExpoPush(users, recipient, notification) {
         ? result.data
         : [];
 
-      tickets.forEach((ticket, index) => {
+      for (let index = 0; index < batch.length; index++) {
+        const ticket = tickets[index];
+
         if (ticket?.status === "ok") {
           sentCount++;
-        } else {
-          failedCount++;
-          console.error("Expo Push ticket error:", ticket);
-
-          if (ticket?.details?.error === "DeviceNotRegistered") {
-            invalidTokens.push(batch[index]);
-          }
+          continue;
         }
-      });
 
-      if (tickets.length < batch.length) {
-        failedCount += batch.length - tickets.length;
+        failedCount++;
+
+        console.error("Expo Push ticket error:", ticket);
+
+        if (
+          ticket?.details?.error === "DeviceNotRegistered"
+        ) {
+          invalidTokens.push(batch[index]);
+        }
       }
     }
 
-    if (invalidTokens.length > 0) {
+    const uniqueInvalidTokens = [...new Set(invalidTokens)];
+
+    if (uniqueInvalidTokens.length) {
       await removeInvalidExpoTokens(
         users,
         recipient,
-        [...new Set(invalidTokens)]
+        uniqueInvalidTokens
       );
     }
 
@@ -198,7 +233,7 @@ async function sendExpoPush(users, recipient, notification) {
       sentCount,
       failedCount,
       totalTokens: tokens.length,
-      invalidTokensRemoved: [...new Set(invalidTokens)].length,
+      invalidTokensRemoved: uniqueInvalidTokens.length,
       reason:
         sentCount > 0
           ? "Expo accepted the notification"
@@ -210,7 +245,7 @@ async function sendExpoPush(users, recipient, notification) {
     return {
       sent: sentCount > 0,
       sentCount,
-      failedCount,
+      failedCount: failedCount + (tokens.length - sentCount - failedCount),
       totalTokens: tokens.length,
       reason: error.message || "Expo Push delivery failed",
     };
@@ -221,7 +256,11 @@ async function sendExpoPush(users, recipient, notification) {
 // WEB PUSH NOTIFICATION
 // ==========================================
 
-async function sendWebPush(users, recipient, notification) {
+async function sendWebPush(
+  users,
+  recipient,
+  notification
+) {
   if (recipient.webPushEnabled !== true) {
     return {
       sent: false,
@@ -275,7 +314,10 @@ async function sendWebPush(users, recipient, notification) {
   } catch (error) {
     console.error("Web Push delivery error:", error);
 
-    if (error.statusCode === 404 || error.statusCode === 410) {
+    if (
+      error.statusCode === 404 ||
+      error.statusCode === 410
+    ) {
       await users.updateOne(
         {
           _id: recipient._id,
@@ -313,11 +355,14 @@ function getLatestNotificationType(recipient) {
     ? new Date(recipient.expoPushUpdatedAt).getTime()
     : 0;
 
-  // Invalid or missing timestamps are treated as oldest.
-  const validWebTime = Number.isFinite(webTime) ? webTime : 0;
-  const validExpoTime = Number.isFinite(expoTime) ? expoTime : 0;
+  const validWebTime = Number.isFinite(webTime)
+    ? webTime
+    : 0;
 
-  // If both timestamps are equal, do not send.
+  const validExpoTime = Number.isFinite(expoTime)
+    ? expoTime
+    : 0;
+
   if (validWebTime === validExpoTime) {
     return null;
   }
@@ -341,7 +386,8 @@ function getLatestNotificationType(recipient) {
 
 export async function POST(request) {
   try {
-    // 1. Authenticate sender.
+    // 1. AUTHENTICATE SENDER
+
     const session = await getServerSession(authOptions);
 
     if (!session?.user) {
@@ -354,9 +400,13 @@ export async function POST(request) {
       );
     }
 
-    const allowedRoles = [ "staff", "doctor"];
+    // 2. VALIDATE SENDER ROLE
 
-    if (!allowedRoles.includes(session.user.role)) {
+    const senderRole = String(session.user.role || "")
+      .toLowerCase()
+      .trim();
+
+    if (!ALLOWED_SENDER_ROLES.includes(senderRole)) {
       return NextResponse.json(
         {
           success: false,
@@ -366,10 +416,11 @@ export async function POST(request) {
       );
     }
 
-    // 2. Validate request.
+    // 3. VALIDATE REQUEST BODY
+
     const body = await request.json();
 
-    const { userId, title, message, url } = body;
+    const { userId, title, message, url } = body || {};
 
     if (!userId || !title || !message) {
       return NextResponse.json(
@@ -415,14 +466,16 @@ export async function POST(request) {
         ? url
         : "/my-bookings";
 
-    // 3. Connect database.
+    // 4. DATABASE CONNECTION
+
     const client = await clientPromise;
-    const db = client.db("rahul");
+    const db = client.db(DATABASE_NAME);
 
     const users = db.collection("users");
     const notifications = db.collection("notifications");
 
-    // 4. Find patient.
+    // 5. FIND RECIPIENT
+
     const recipient = await users.findOne({
       _id: new ObjectId(String(userId)),
     });
@@ -437,7 +490,8 @@ export async function POST(request) {
       );
     }
 
-    // 5. Save notification in MongoDB.
+    // 6. SAVE NOTIFICATION
+
     const notification = {
       userId: recipient._id,
       title: title.trim(),
@@ -445,10 +499,13 @@ export async function POST(request) {
       url: notificationUrl,
       read: false,
       createdAt: new Date(),
-      sentBy: String(session.user.id || ""),
+      sentBy: String(session.user.id || session.user.email || ""),
+      sentByRole: senderRole,
     };
 
-    const insertResult = await notifications.insertOne(notification);
+    const insertResult = await notifications.insertOne(
+      notification
+    );
 
     const notificationId = insertResult.insertedId.toString();
 
@@ -459,11 +516,10 @@ export async function POST(request) {
       notificationId,
     };
 
-    // ==========================================
-    // 6. SELECT ONLY THE MOST RECENT SETTING
-    // ==========================================
+    // 7. SELECT MOST RECENT PUSH PREFERENCE
 
-    const latestPreference = getLatestNotificationType(recipient);
+    const latestPreference =
+      getLatestNotificationType(recipient);
 
     let webResult = {
       sent: false,
@@ -478,7 +534,7 @@ export async function POST(request) {
       reason: "Expo Push not selected",
     };
 
-    let selectedPushType = latestPreference?.type || null;
+    const selectedPushType = latestPreference?.type || null;
 
     if (latestPreference?.enabled === true) {
       if (latestPreference.type === "web") {
@@ -503,15 +559,19 @@ export async function POST(request) {
       expoResult.reason = reason;
     }
 
+    // 8. DELIVERY STATUS
+
     const webPushSent = webResult.sent === true;
     const expoPushSent = expoResult.sent === true;
-
     const pushSent = webPushSent || expoPushSent;
 
-    // 7. Return result.
+    // 9. RESPONSE
+
     return NextResponse.json({
       success: true,
       notificationSaved: true,
+
+      senderRole,
 
       pushSent,
       webPushSent,
@@ -531,7 +591,8 @@ export async function POST(request) {
       expoDevicesSent: expoResult.sentCount || 0,
       expoDevicesFailed: expoResult.failedCount || 0,
       expoTotalDevices: expoResult.totalTokens || 0,
-      expoInvalidTokensRemoved: expoResult.invalidTokensRemoved || 0,
+      expoInvalidTokensRemoved:
+        expoResult.invalidTokensRemoved || 0,
     });
   } catch (error) {
     console.error("Send notification API error:", error);

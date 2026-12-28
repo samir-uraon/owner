@@ -4,12 +4,12 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import Image from "next/image";
 import { signOut, useSession } from "next-auth/react";
 import { toast } from "react-hot-toast";
 import {
@@ -47,6 +47,25 @@ import {
   Check,
 } from "lucide-react";
 
+// Load Leaflet only on the client.
+const MapPicker = dynamic(
+  () => import("@/components/MapPicker"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-4">
+        <div className="rounded-2xl bg-white px-6 py-5 text-sm font-semibold text-slate-600 shadow-xl">
+          <LoaderCircle
+            size={22}
+            className="mx-auto mb-2 animate-spin text-indigo-600"
+          />
+          Loading map...
+        </div>
+      </div>
+    ),
+  }
+);
+
 const DAYS = [
   "monday",
   "tuesday",
@@ -57,7 +76,22 @@ const DAYS = [
   "sunday",
 ];
 
-const TIME_FORMAT_HINT = "HH:MM AM/PM";
+const DEFAULT_LOCATION = {
+  latitude: 22.4534,
+  longitude: 86.9977,
+  address: "Jhargram, West Bengal, India",
+};
+
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+
+const ALLOWED_IMAGE_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+];
+
+const PROFILE_CACHE_TTL = 30 * 1000;
+const businessProfileCache = new Map();
 
 function normalizeTime12Hour(value) {
   const input = String(value ?? "")
@@ -65,7 +99,6 @@ function normalizeTime12Hour(value) {
     .toUpperCase()
     .replace(/\s+/g, " ");
 
-  // Accept 9:00 AM or 09:00 AM.
   const twelveHourMatch = input.match(
     /^(0?[1-9]|1[0-2]):([0-5]\d)\s*(AM|PM)$/
   );
@@ -78,7 +111,6 @@ function normalizeTime12Hour(value) {
     return `${hour}:${twelveHourMatch[2]} ${twelveHourMatch[3]}`;
   }
 
-  // Also accept existing 24-hour values such as 13:00.
   const twentyFourHourMatch = input.match(
     /^([01]\d|2[0-3]):([0-5]\d)$/
   );
@@ -169,15 +201,23 @@ function hasOverlappingSlots(slots) {
   return false;
 }
 
-const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = [
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-];
-
-const PROFILE_CACHE_TTL = 30 * 1000;
-const businessProfileCache = new Map();
+function serializeFormSnapshot(formState) {
+  return JSON.stringify({
+    name: String(formState?.name ?? "").trim(),
+    phone: String(formState?.phone ?? "").trim(),
+    email: String(formState?.email ?? "").trim(),
+    address: String(formState?.address ?? "").trim(),
+    lat: String(formState?.lat ?? ""),
+    lng: String(formState?.lng ?? ""),
+    imageUrl: String(formState?.imageUrl ?? ""),
+    services: Array.isArray(formState?.services)
+      ? formState.services.map((service) => ({
+          name: String(service?.name ?? "").trim(),
+          charge: String(service?.charge ?? ""),
+        }))
+      : [],
+  });
+}
 
 const emptySchedule = () =>
   Object.fromEntries(
@@ -189,6 +229,10 @@ const emptySchedule = () =>
       },
     ])
   );
+
+function isBusinessVerified(business) {
+  return business?.isVerify === true;
+}
 
 function normalizeSchedule(schedule = {}) {
   return Object.fromEntries(
@@ -259,24 +303,6 @@ function emptyStaff() {
     services: [],
   };
 }
-
-const MapPicker = dynamic(
-  () => import("@/components/MapPicker"),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="flex h-80 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50">
-        <LoaderCircle
-          size={28}
-          className="animate-spin text-indigo-600"
-        />
-        <span className="ml-3 text-sm text-slate-500">
-          Loading map...
-        </span>
-      </div>
-    ),
-  }
-);
 
 function isClinic(category) {
   return String(category || "").toLowerCase() === "clinic";
@@ -352,9 +378,12 @@ function invalidateBusinessProfileCache(cacheKey) {
   }
 }
 
-
-
-function TimeSelect({ value, onChange, label, disabled = false }) {
+function TimeSelect({
+  value,
+  onChange,
+  label,
+  disabled = false,
+}) {
   const normalized = normalizeTime12Hour(value);
   const match = normalized.match(/^(\d{2}):(\d{2}) (AM|PM)$/);
 
@@ -446,11 +475,12 @@ function TimeSelect({ value, onChange, label, disabled = false }) {
   );
 }
 
-
 function BusinessProfileContent() {
   const params = useSearchParams();
   const router = useRouter();
+
   const [profileOpen, setProfileOpen] = useState(false);
+
   const businessId = params.get("businessId") || "";
   const category = params.get("category") || "";
 
@@ -466,12 +496,13 @@ function BusinessProfileContent() {
     session?.user?.email?.split("@")[0] ||
     "Business Owner";
 
-  const initials = userName
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part.charAt(0).toUpperCase())
-    .join("") || "BO";
+  const initials =
+    userName
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part.charAt(0).toUpperCase())
+      .join("") || "BO";
 
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -503,6 +534,8 @@ function BusinessProfileContent() {
 
   const fileInputRef = useRef(null);
   const objectUrlRef = useRef(null);
+  const verificationRedirectedRef = useRef(false);
+  const initialFormRef = useRef(null);
 
   const [business, setBusiness] = useState(null);
   const [mapOpen, setMapOpen] = useState(false);
@@ -511,9 +544,9 @@ function BusinessProfileContent() {
     name: "",
     phone: "",
     email: "",
-    address: "",
-    lat: "",
-    lng: "",
+    address: DEFAULT_LOCATION.address,
+    lat: String(DEFAULT_LOCATION.latitude),
+    lng: String(DEFAULT_LOCATION.longitude),
     imageUrl: "",
     services: [],
   });
@@ -555,6 +588,88 @@ function BusinessProfileContent() {
       ...previous,
       [key]: value,
     }));
+  };
+
+  // Validate required business fields, contact formats, coordinates, and image constraints.
+  const isBusinessFormComplete = useMemo(() => {
+    const isAuthenticated = sessionStatus === "authenticated";
+    const name = String(form.name || "").trim();
+    const address = String(form.address || "").trim();
+    const phone = String(form.phone || "").trim();
+    const email = String(form.email || "").trim();
+
+    const lat = Number(form.lat);
+    const lng = Number(form.lng);
+
+    const hasValidCoords =
+      form.lat !== "" &&
+      form.lng !== "" &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lng >= -180 &&
+      lng <= 180;
+
+    const hasValidPhone =
+      !phone || /^[6-9]\d{9}$/.test(phone);
+
+    const hasValidEmail =
+      !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+    const hasValidImage =
+      !pendingImageFile ||
+      (ALLOWED_IMAGE_TYPES.includes(pendingImageFile.type) &&
+        pendingImageFile.size <= MAX_IMAGE_SIZE);
+
+    return (
+      isAuthenticated &&
+      Boolean(name) &&
+      Boolean(address) &&
+      hasValidCoords &&
+      hasValidPhone &&
+      hasValidEmail &&
+      hasValidImage
+    );
+  }, [form, pendingImageFile, sessionStatus]);
+
+  // Check whether any business profile field or image has changed from the saved snapshot.
+  const hasBusinessChanges =
+    initialFormRef.current !== null &&
+    (serializeFormSnapshot(form) !== initialFormRef.current ||
+      pendingImageFile !== null);
+
+  // Called when the user selects a location on the map.
+  const handleMapChange = ({
+    latitude,
+    longitude,
+    address,
+  }) => {
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      toast.error("Please select a valid location.");
+      return;
+    }
+
+    setForm((previous) => ({
+      ...previous,
+      lat: String(lat),
+      lng: String(lng),
+      address: String(
+        address || previous.address || DEFAULT_LOCATION.address
+      ),
+    }));
+
+    setMapOpen(false);
   };
 
   const copyValue = async (value, field) => {
@@ -626,9 +741,6 @@ function BusinessProfileContent() {
           );
         }
 
-         
-        
-
         return {
           business: businessResult.business,
           team: Array.isArray(teamResult.team)
@@ -646,25 +758,68 @@ function BusinessProfileContent() {
             )
           : await fetchProfileData();
 
+        // Business verification check.
+        if (!isBusinessVerified(data.business)) {
+          if (!verificationRedirectedRef.current) {
+            verificationRedirectedRef.current = true;
+
+            if (window.history.length > 1) {
+              router.back();
+            } else {
+              router.replace("/");
+            }
+          }
+
+          return;
+        }
+
+        // Only verified businesses can access this page.
         setBusiness(data.business);
 
-        setForm({
+        // Preserve saved coordinates. Use Jhargram only when
+        // the business does not have a saved location.
+        const savedLatitude =
+          data.business.lat ??
+          data.business.location?.latitude;
+
+        const savedLongitude =
+          data.business.lng ??
+          data.business.location?.longitude;
+
+        const hasSavedLatitude =
+          savedLatitude !== null &&
+          savedLatitude !== undefined &&
+          savedLatitude !== "";
+
+        const hasSavedLongitude =
+          savedLongitude !== null &&
+          savedLongitude !== undefined &&
+          savedLongitude !== "";
+
+        const nextForm = {
           name:
             data.business.name ||
             data.business.businessName ||
             "",
+
           phone: data.business.phone || "",
+
           email: data.business.email || "",
-          address: data.business.address || "",
-          lat:
-            data.business.lat ??
-            data.business.location?.latitude ??
-            "",
-          lng:
-            data.business.lng ??
-            data.business.location?.longitude ??
-            "",
+
+          address:
+            data.business.address ||
+            DEFAULT_LOCATION.address,
+
+          lat: hasSavedLatitude
+            ? String(savedLatitude)
+            : String(DEFAULT_LOCATION.latitude),
+
+          lng: hasSavedLongitude
+            ? String(savedLongitude)
+            : String(DEFAULT_LOCATION.longitude),
+
           imageUrl: data.business.imageUrl || "",
+
           services: Array.isArray(data.business.services)
             ? data.business.services.map((service) =>
                 typeof service === "string"
@@ -678,8 +833,12 @@ function BusinessProfileContent() {
                     }
               )
             : [],
-        });
+        };
 
+        // Save original values for change detection.
+        initialFormRef.current = serializeFormSnapshot(nextForm);
+
+        setForm(nextForm);
         setImagePreview(data.business.imageUrl || "");
         setTeam(data.team);
       } catch (err) {
@@ -692,7 +851,7 @@ function BusinessProfileContent() {
         }
       }
     },
-    [businessId, category, cacheKey, sessionStatus]
+    [businessId, category, cacheKey, sessionStatus, router]
   );
 
   useEffect(() => {
@@ -860,6 +1019,9 @@ function BusinessProfileContent() {
       const phone = String(form.phone || "").trim();
       const email = String(form.email || "").trim();
 
+      const lat = Number(form.lat);
+      const lng = Number(form.lng);
+
       if (!name) {
         throw new Error("Business name is required.");
       }
@@ -869,12 +1031,32 @@ function BusinessProfileContent() {
       }
 
       if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        throw new Error(
+          "Please select a valid business location on the map."
+        );
+      }
+
+      if (
         phone &&
         !/^[6-9]\d{9}$/.test(phone)
       ) {
         throw new Error(
           "Enter a valid 10-digit Indian mobile number."
         );
+      }
+
+      if (
+        email &&
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      ) {
+        throw new Error("Enter a valid email address.");
       }
 
       let imageUrl = form.imageUrl;
@@ -930,6 +1112,8 @@ function BusinessProfileContent() {
             phone,
             email,
             address,
+            lat,
+            lng,
             businessId,
             category,
             imageUrl,
@@ -942,15 +1126,20 @@ function BusinessProfileContent() {
         "Could not save business profile."
       );
 
-      // Update local form only after successful API response.
-      setForm((previous) => ({
-        ...previous,
+      const savedForm = {
+        ...form,
         name,
         phone,
         email,
         address,
+        lat: String(lat),
+        lng: String(lng),
         imageUrl,
-      }));
+      };
+
+      // Sync baseline immediately so Save changes hides cleanly.
+      initialFormRef.current = serializeFormSnapshot(savedForm);
+      setForm(savedForm);
 
       setPendingImageFile(null);
       setImagePreview(imageUrl);
@@ -1223,51 +1412,54 @@ function BusinessProfileContent() {
           );
         }
 
-      for (const day of DAYS) {
-  const dayData = schedule[day];
+        for (const day of DAYS) {
+          const dayData = schedule[day];
 
-  if (!dayData.active) continue;
+          if (!dayData.active) continue;
 
-  if (!dayData.slots.length) {
-    throw new Error(
-      `${day} is enabled but has no time slots. Add a slot or disable this day.`
-    );
-  }
+          if (!dayData.slots.length) {
+            throw new Error(
+              `${day} is enabled but has no time slots. Add a slot or disable this day.`
+            );
+          }
 
-  for (let index = 0; index < dayData.slots.length; index++) {
-    const slot = dayData.slots[index];
-    const capacity = Number(slot.capacity);
+          for (
+            let index = 0;
+            index < dayData.slots.length;
+            index++
+          ) {
+            const slot = dayData.slots[index];
+            const capacity = Number(slot.capacity);
 
-    if (!isValidSlotTime(slot)) {
-      throw new Error(
-        `Invalid ${day} slot ${index + 1}. Use HH:MM AM/PM, ensure opening is before closing, and keep checkup start within the slot.`
-      );
-    }
+            if (!isValidSlotTime(slot)) {
+              throw new Error(
+                `Invalid ${day} slot ${index + 1}. Use HH:MM AM/PM, ensure opening is before closing, and keep checkup start within the slot.`
+              );
+            }
 
-    if (
-      !Number.isInteger(capacity) ||
-      capacity < 1
-    ) {
-      throw new Error(
-        `Capacity for ${day} slot ${index + 1} must be a positive whole number.`
-      );
-    }
+            if (
+              !Number.isInteger(capacity) ||
+              capacity < 1
+            ) {
+              throw new Error(
+                `Capacity for ${day} slot ${index + 1} must be a positive whole number.`
+              );
+            }
 
-    // Save consistently formatted time values.
-    slot.open = normalizeTime12Hour(slot.open);
-    slot.close = normalizeTime12Hour(slot.close);
-    slot.checkupStartTime = normalizeTime12Hour(
-      slot.checkupStartTime
-    );
-    slot.capacity = capacity;
-  }
+            slot.open = normalizeTime12Hour(slot.open);
+            slot.close = normalizeTime12Hour(slot.close);
+            slot.checkupStartTime = normalizeTime12Hour(
+              slot.checkupStartTime
+            );
+            slot.capacity = capacity;
+          }
 
-  if (hasOverlappingSlots(dayData.slots)) {
-    throw new Error(
-      `${day} has overlapping time slots. Adjust the opening and closing times before saving.`
-    );
-  }
-}
+          if (hasOverlappingSlots(dayData.slots)) {
+            throw new Error(
+              `${day} has overlapping time slots. Adjust the opening and closing times before saving.`
+            );
+          }
+        }
       } else {
         if (!String(teamEditor.role || "").trim()) {
           throw new Error(
@@ -1342,33 +1534,34 @@ function BusinessProfileContent() {
       }
 
       const payload = {
-  ...teamEditor,
-  name: memberName,
-  businessId,
-  category,
-  type: clinic ? "doctor" : "staff",
+        ...teamEditor,
+        name: memberName,
+        businessId,
+        category,
+        type: clinic ? "doctor" : "staff",
 
-  ...(clinic
-    ? {
-        fee: Number(teamEditor.fee),
-        services: [
-          {
-            name: "General Consultation",
-            charge: Number(teamEditor.fee),
-          },
-        ],
-        schedule,
-      }
-    : {
-        services: (Array.isArray(teamEditor.services)
-          ? teamEditor.services
-          : []
-        ).map((service) => ({
-          name: String(service.name || "").trim(),
-          charge: Number(service.charge),
-        })),
-      }),
-};
+        ...(clinic
+          ? {
+              fee: Number(teamEditor.fee),
+              services: [
+                {
+                  name: "General Consultation",
+                  charge: Number(teamEditor.fee),
+                },
+              ],
+              schedule,
+            }
+          : {
+              services: (
+                Array.isArray(teamEditor.services)
+                  ? teamEditor.services
+                  : []
+              ).map((service) => ({
+                name: String(service.name || "").trim(),
+                charge: Number(service.charge),
+              })),
+            }),
+      };
 
       const response = await fetch(
         "/api/owner/team",
@@ -1560,176 +1753,184 @@ function BusinessProfileContent() {
 
   return (
     <main className="min-h-screen bg-[#f7f8fc] text-slate-900">
-    
-<header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-xl">
-  <div className="mx-auto flex h-20 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
-
-    {/* LEFT: DASHBOARD */}
-    <button
-      type="button"
-      onClick={() => router.push("/owner/dashboard")}
-      className="group inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 active:scale-95"
-    >
-      <ArrowLeft
-        size={17}
-        className="transition-transform duration-200 group-hover:-translate-x-0.5"
-      />
-      Dashboard
-    </button>
-
-    {/* RIGHT: USER PROFILE */}
-    <div className="relative">
-
-      {/* PROFILE TRIGGER */}
-      <button
-        type="button"
-        onClick={() => setProfileOpen((previous) => !previous)}
-        className={`group flex min-h-10 items-center gap-1 rounded-full border p-1 pr-2 transition-all duration-200 sm:min-h-11 sm:gap-2 sm:pr-2.5 ${
-          profileOpen
-            ? "border-indigo-200 bg-indigo-50 shadow-md shadow-indigo-100"
-            : "border-slate-200 bg-white hover:border-indigo-200 hover:bg-indigo-50/60 hover:shadow-sm"
-        }`}
-        aria-expanded={profileOpen}
-        aria-haspopup="true"
-        aria-label="Open account menu"
-      >
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-500 to-blue-500 p-[2px] shadow-sm transition-transform duration-300 group-hover:scale-105 sm:h-9 sm:w-9">
-          <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-indigo-600 sm:text-sm">
-            {session?.user?.image ? (
-              <img
-                src={session.user.image}
-                alt={userName || "Profile"}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              initials
-            )}
-          </span>
-        </span>
-
-        <ChevronDown
-          size={15}
-          className={`text-slate-500 transition-transform duration-300 ${
-            profileOpen ? "rotate-180 text-indigo-600" : ""
-          }`}
-        />
-      </button>
-
-      {/* DROPDOWN */}
-      {profileOpen && (
-        <>
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-xl">
+        <div className="mx-auto flex h-20 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
           <button
             type="button"
-            className="fixed inset-0 z-40 cursor-default"
-            aria-label="Close account menu"
-            onClick={() => setProfileOpen(false)}
-          />
+            onClick={() => router.push("/owner/dashboard")}
+            className="group inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 active:scale-95"
+          >
+            <ArrowLeft
+              size={17}
+              className="transition-transform duration-200 group-hover:-translate-x-0.5"
+            />
+            Dashboard
+          </button>
 
-          <div className="absolute right-0 z-50 mt-3 w-[min(19rem,calc(100vw-1.5rem))] origin-top-right overflow-hidden rounded-2xl border border-slate-200/80 bg-white/95 p-2 shadow-xl shadow-slate-900/10 backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() =>
+                setProfileOpen((previous) => !previous)
+              }
+              className={`group flex h-10 items-center gap-2 rounded-full border p-1 pr-2.5 transition-all duration-200 ${
+                profileOpen
+                  ? "border-indigo-300 bg-indigo-50 shadow-sm"
+                  : "border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50"
+              }`}
+              aria-expanded={profileOpen}
+              aria-haspopup="true"
+              aria-label="Open account menu"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 p-[1px]">
+                <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-indigo-600">
+                  {session?.user?.image ? (
+                    <img
+                      src={session.user.image}
+                      alt={userName || "Profile"}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    initials
+                  )}
+                </span>
+              </span>
 
-            {/* USER INFORMATION */}
-            <div className="relative overflow-hidden rounded-xl bg-gradient-to-br from-indigo-50 via-white to-violet-50 p-4">
-              <div className="absolute -right-8 -top-8 h-24 w-24 rounded-full bg-indigo-200/40 blur-2xl" />
+              <ChevronDown
+                size={15}
+                className={`text-slate-500 transition-transform duration-200 ${
+                  profileOpen ? "rotate-180 text-indigo-600" : ""
+                }`}
+              />
+            </button>
 
-              <div className="relative flex items-center gap-3">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-500 to-blue-500 p-[2px] shadow-md shadow-indigo-500/20">
-                  <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-sm font-bold text-indigo-600">
-                    {session?.user?.image ? (
-                      <img
-                        src={session.user.image}
-                        alt={userName || "Profile"}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      initials
-                    )}
+            {profileOpen && (
+              <div className="absolute right-0 top-full z-50 mt-3 w-[min(20rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl shadow-slate-900/10 animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="relative overflow-hidden rounded-xl border border-indigo-100/70 bg-gradient-to-br from-indigo-50 via-white to-violet-50 p-4">
+                  <div className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-indigo-200/30 blur-2xl" />
+
+                  <div className="relative flex items-center gap-3">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-500 to-blue-500 p-[2px] shadow-md shadow-indigo-500/20">
+                      <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-sm font-bold text-indigo-600">
+                        {session?.user?.image ? (
+                          <img
+                            src={session.user.image}
+                            alt={userName || "Profile"}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          initials
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-slate-900">
+                        {userName}
+                      </p>
+
+                      <p className="mt-1 truncate text-xs text-slate-500">
+                        {session?.user?.email ||
+                          "No email available"}
+                      </p>
+
+                      <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        Business Owner
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="relative mt-3 flex items-center gap-2 border-t border-indigo-100 pt-3">
+                    <Phone
+                      size={13}
+                      className="shrink-0 text-indigo-500"
+                    />
+                    <p className="truncate text-xs font-medium text-slate-600">
+                      {session?.user?.phone ||
+                        session?.user?.mobile ||
+                        "No mobile number"}
+                    </p>
                   </div>
                 </div>
 
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-slate-900">
-                    {userName}
-                  </p>
-                  <p className="mt-0.5 truncate text-xs text-slate-500">
-                    {session?.user?.email || "No email available"}
+                <div className="px-3 pb-1 pt-3">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
+                    Account
                   </p>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    router.push("/owner/edit");
+                  }}
+                  className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-indigo-50 hover:text-indigo-700 active:scale-[0.98]"
+                >
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 transition-colors group-hover:bg-indigo-100">
+                    <User size={17} />
+                  </span>
+
+                  <span className="flex-1 text-left">
+                    My Profile
+                  </span>
+
+                  <ChevronDown
+                    size={15}
+                    className="-rotate-90 text-slate-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-indigo-500"
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    router.push("/signin");
+                  }}
+                  className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-slate-100 hover:text-slate-900 active:scale-[0.98]"
+                >
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition-colors group-hover:bg-slate-200">
+                    <LogIn size={17} />
+                  </span>
+
+                  <span className="flex-1 text-left">
+                    Sign in
+                  </span>
+                </button>
+
+                <div className="mx-2 my-2 border-t border-slate-100" />
+
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  disabled={loggingOut}
+                  className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold text-red-600 transition-all duration-200 hover:bg-red-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-50 text-red-500 transition-colors group-hover:bg-red-100">
+                    {loggingOut ? (
+                      <LoaderCircle
+                        size={17}
+                        className="animate-spin"
+                      />
+                    ) : (
+                      <LogOut size={17} />
+                    )}
+                  </span>
+
+                  <span className="flex-1 text-left">
+                    {loggingOut
+                      ? "Signing out..."
+                      : "Sign out"}
+                  </span>
+                </button>
               </div>
-
-              <div className="relative mt-3 space-y-2 border-t border-indigo-100/80 pt-3">
-                <p className="flex items-center gap-2 truncate text-xs text-slate-600">
-                  <Phone size={13} className="shrink-0 text-indigo-500" />
-                  {session?.user?.phone ||
-                    session?.user?.mobile ||
-                    "No mobile number"}
-                </p>
-
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-100 bg-white/80 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-indigo-700">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                  Business Owner
-                </span>
-              </div>
-            </div>
-
-            {/* PROFILE */}
-            <button
-              type="button"
-              onClick={() => {
-                setProfileOpen(false);
-                router.push("/owner/edit");
-              }}
-              className="mt-2 flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all hover:bg-indigo-100 hover:text-indigo-700 active:scale-[0.98]"
-            >
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-100 text-indigo-600">
-                <User size={17} />
-              </span>
-              Profile
-            </button>
-
-            {/* SIGN IN */}
-            <button
-              type="button"
-              onClick={() => {
-                setProfileOpen(false);
-                router.push("/signin");
-              }}
-              className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all hover:bg-slate-100 active:scale-[0.98]"
-            >
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
-                <LogIn size={17} />
-              </span>
-              Sign in
-            </button>
-
-            <div className="my-1 border-t border-slate-100" />
-
-            {/* SIGN OUT */}
-            <button
-              type="button"
-              onClick={handleLogout}
-              disabled={loggingOut}
-              className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold text-red-600 transition-all hover:bg-red-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-red-50 text-red-500">
-                {loggingOut ? (
-                  <LoaderCircle size={17} className="animate-spin" />
-                ) : (
-                  <LogOut size={17} />
-                )}
-              </span>
-              {loggingOut ? "Signing out..." : "Sign out"}
-            </button>
-
+            )}
           </div>
-        </>
-      )}
-    </div>
-
-  </div>
-</header>
-
+        </div>
+      </header>
 
       <div className="mx-auto max-w-5xl px-4 py-7 sm:px-6 lg:py-10">
         {error && (
@@ -1817,51 +2018,44 @@ function BusinessProfileContent() {
                 </div>
               </div>
 
-              {!editing && (
-                <div className="flex w-full shrink-0 flex-col gap-y-3 sm:w-auto sm:items-center">
-                  <button
-                    type="button"
-                    disabled={
-                      deletingBusiness ||
-                      saving ||
-                      teamSaving
-                    }
-                    onClick={() => {
-                      setError("");
-                      setNotice("");
-                      setEditing(true);
-                    }}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                  >
-                    <Pencil size={16} />
-                    Edit profile
-                  </button>
+          
+{!editing && (
+  <div className="flex w-full shrink-0 flex-col gap-3 sm:w-auto sm:flex-row sm:items-center">
 
-                  <button
-                    type="button"
-                    disabled={
-                      deletingBusiness ||
-                      saving ||
-                      teamSaving
-                    }
-                    onClick={deleteBusiness}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-3 text-sm font-bold text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                  >
-                    {deletingBusiness ? (
-                      <LoaderCircle
-                        size={16}
-                        className="animate-spin"
-                      />
-                    ) : (
-                      <Trash2 size={16} />
-                    )}
+    {/* Edit button */}
+    <button
+      type="button"
+      disabled={deletingBusiness || saving || teamSaving}
+      onClick={() => {
+        setError("");
+        setNotice("");
+        setEditing(true);
+      }}
+      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-3 text-sm font-semibold text-indigo-700 transition-all duration-200 hover:border-indigo-300 hover:bg-indigo-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+    >
+      <Pencil size={17} strokeWidth={2} />
+      Edit details
+    </button>
 
-                    {deletingBusiness
-                      ? "Deleting..."
-                      : "Delete business"}
-                  </button>
-                </div>
-              )}
+    {/* Delete button */}
+    <button
+      type="button"
+      disabled={deletingBusiness || saving || teamSaving}
+      onClick={deleteBusiness}
+      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-5 py-3 text-sm font-semibold text-red-600 transition-all duration-200 hover:border-red-300 hover:bg-red-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+    >
+      {deletingBusiness ? (
+        <LoaderCircle size={17} className="animate-spin" />
+      ) : (
+        <Trash2 size={17} strokeWidth={2} />
+      )}
+
+      {deletingBusiness ? "Deleting..." : "Delete business"}
+    </button>
+
+  </div>
+)}
+
             </div>
 
             {editing ? (
@@ -2109,17 +2303,21 @@ function BusinessProfileContent() {
                     )}
                 </div>
 
-                {/* Location */}
+                {/* Business location */}
 
-                <div className="space-y-3 sm:col-span-2">
+                <div className="space-y-4 sm:col-span-2">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <p className="text-sm font-semibold text-slate-800">
+                      <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+                        <MapPin
+                          size={18}
+                          className="text-indigo-600"
+                        />
                         Business location
-                      </p>
+                      </h3>
 
-                      <p className="text-xs text-slate-500">
-                        Set the exact position using the map.
+                      <p className="mt-1 text-xs text-slate-500">
+                        Select your exact business location using the map.
                       </p>
                     </div>
 
@@ -2132,6 +2330,16 @@ function BusinessProfileContent() {
                       <MapPin size={16} />
                       Pick on map
                     </button>
+                  </div>
+
+                  <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4">
+                    <p className="text-xs font-bold uppercase tracking-wide text-indigo-600">
+                      Selected address
+                    </p>
+
+                    <p className="mt-2 break-words text-sm font-semibold text-slate-800">
+                      {form.address || DEFAULT_LOCATION.address}
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -2159,68 +2367,38 @@ function BusinessProfileContent() {
                       />
                     </label>
                   </div>
-
-                  {mapOpen && (
-                    <MapPicker
-                      position={{
-                        latitude:
-                          form.lat !== "" &&
-                          Number.isFinite(Number(form.lat))
-                            ? Number(form.lat)
-                            : undefined,
-                        longitude:
-                          form.lng !== "" &&
-                          Number.isFinite(Number(form.lng))
-                            ? Number(form.lng)
-                            : undefined,
-                      }}
-                      onChange={({
-                        latitude,
-                        longitude,
-                      }) => {
-                        updateForm(
-                          "lat",
-                          String(latitude)
-                        );
-
-                        updateForm(
-                          "lng",
-                          String(longitude)
-                        );
-                      }}
-                      onClose={() => setMapOpen(false)}
-                    />
-                  )}
                 </div>
 
                 {/* Business save actions */}
 
                 <div className="flex flex-wrap gap-3 sm:col-span-2">
-                  <button
-                    type="submit"
-                    disabled={
-                      saving ||
-                      uploadingImage ||
-                      deletingBusiness ||
-                      teamSaving
-                    }
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {saving || uploadingImage ? (
-                      <LoaderCircle
-                        className="animate-spin"
-                        size={16}
-                      />
-                    ) : (
-                      <Save size={16} />
-                    )}
+                  {hasBusinessChanges && isBusinessFormComplete && (
+                    <button
+                      type="submit"
+                      disabled={
+                        saving ||
+                        uploadingImage ||
+                        deletingBusiness ||
+                        teamSaving
+                      }
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {saving || uploadingImage ? (
+                        <LoaderCircle
+                          className="animate-spin"
+                          size={16}
+                        />
+                      ) : (
+                        <Save size={16} />
+                      )}
 
-                    {uploadingImage
-                      ? "Uploading image..."
-                      : saving
-                        ? "Saving changes..."
-                        : "Save changes"}
-                  </button>
+                      {uploadingImage
+                        ? "Uploading image..."
+                        : saving
+                          ? "Saving changes..."
+                          : "Save changes"}
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -2304,6 +2482,29 @@ function BusinessProfileContent() {
                   )}
               </div>
             )}
+
+            {/* Map is rendered outside the form. */}
+            {mapOpen && (
+              <MapPicker
+                key="business-location-picker"
+                value={{
+                  latitude:
+                    Number.isFinite(Number(form.lat)) &&
+                    form.lat !== ""
+                      ? Number(form.lat)
+                      : DEFAULT_LOCATION.latitude,
+                  longitude:
+                    Number.isFinite(Number(form.lng)) &&
+                    form.lng !== ""
+                      ? Number(form.lng)
+                      : DEFAULT_LOCATION.longitude,
+                  address:
+                    form.address || DEFAULT_LOCATION.address,
+                }}
+                onChange={handleMapChange}
+                onClose={() => setMapOpen(false)}
+              />
+            )}
           </div>
         </section>
 
@@ -2376,7 +2577,10 @@ function BusinessProfileContent() {
                   member.temporaryPassword ||
                   member.password ||
                   "";
-const profileImage=member.profileImage||null
+
+                const profileImage =
+                  member.profileImage || null;
+
                 const passwordVisible =
                   Boolean(visiblePasswords[memberId]);
 
@@ -2391,20 +2595,26 @@ const profileImage=member.profileImage||null
                   >
                     <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                       <div className="flex min-w-0 items-start gap-3.5">
-                      <div className="flex h-19 w-19 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-gradient-to-br from-blue-50 to-slate-100 text-blue-700 shadow-sm">
-  {profileImage ? (
-    <img
-      src={profileImage}
-      alt="Profile"
-      referrerPolicy="no-referrer"
-      className="h-full w-full object-cover"
-    />
-  ) : clinic ? (
-    <CalendarDays size={21} strokeWidth={1.8} />
-  ) : (
-    <Users size={21} strokeWidth={1.8} />
-  )}
-</div>
+                        <div className="flex h-19 w-19 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-gradient-to-br from-blue-50 to-slate-100 text-blue-700 shadow-sm">
+                          {profileImage ? (
+                            <img
+                              src={profileImage}
+                              alt="Profile"
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : clinic ? (
+                            <CalendarDays
+                              size={21}
+                              strokeWidth={1.8}
+                            />
+                          ) : (
+                            <Users
+                              size={21}
+                              strokeWidth={1.8}
+                            />
+                          )}
+                        </div>
 
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -2470,8 +2680,7 @@ const profileImage=member.profileImage||null
                                   aria-label="Copy member ID"
                                   className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600 disabled:opacity-40"
                                 >
-                                  {copiedField ===
-                                  idCopyKey ? (
+                                  {copiedField === idCopyKey ? (
                                     <Check
                                       size={15}
                                       className="text-emerald-600"
@@ -2633,7 +2842,7 @@ const profileImage=member.profileImage||null
         {teamEditor && (
           <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
             <section className="my-auto w-full max-w-3xl rounded-3xl bg-white shadow-2xl">
-              <div className=" top-0 z-10 flex items-center justify-between rounded-t-3xl border-b bg-white p-5 sm:p-6">
+              <div className="top-0 z-10 flex items-center justify-between rounded-t-3xl border-b bg-white p-5 sm:p-6">
                 <div>
                   <h2 className="text-xl font-extrabold">
                     {teamEditor._id ||
@@ -3178,55 +3387,62 @@ const profileImage=member.profileImage||null
                                         </button>
                                       </div>
 
-                                    
-<div className="grid gap-4 sm:grid-cols-2">
-  {[
-    ["open", "Opening time"],
-    ["close", "Closing time"],
-    ["checkupStartTime", "Checkup start time"],
-  ].map(([key, title]) => (
-    <TimeSelect
-      key={key}
-      label={title}
-      value={slot[key] || ""}
-      disabled={teamSaving}
-      onChange={(value) =>
-        updateSlot(day, index, key, value)
-      }
-    />
-  ))}
+                                      <div className="grid gap-4 sm:grid-cols-2">
+                                        {[
+                                          ["open", "Opening time"],
+                                          ["close", "Closing time"],
+                                          [
+                                            "checkupStartTime",
+                                            "Checkup start time",
+                                          ],
+                                        ].map(([key, title]) => (
+                                          <TimeSelect
+                                            key={key}
+                                            label={title}
+                                            value={slot[key] || ""}
+                                            disabled={teamSaving}
+                                            onChange={(value) =>
+                                              updateSlot(
+                                                day,
+                                                index,
+                                                key,
+                                                value
+                                              )
+                                            }
+                                          />
+                                        ))}
 
-  <label className={labelClass}>
-    Capacity per slot
+                                        <label className={labelClass}>
+                                          Capacity per slot
 
-    <input
-      required
-      type="number"
-      min="1"
-      step="1"
-      className={inputClass}
-      value={slot.capacity ?? 9}
-      disabled={teamSaving}
-      onChange={(e) =>
-        updateSlot(
-          day,
-          index,
-          "capacity",
-          e.target.value === ""
-            ? ""
-            : Number(e.target.value)
-        )
-      }
-    />
-  </label>
-</div>
-
+                                          <input
+                                            required
+                                            type="number"
+                                            min="1"
+                                            step="1"
+                                            className={inputClass}
+                                            value={slot.capacity ?? 9}
+                                            disabled={teamSaving}
+                                            onChange={(e) =>
+                                              updateSlot(
+                                                day,
+                                                index,
+                                                "capacity",
+                                                e.target.value === ""
+                                                  ? ""
+                                                  : Number(
+                                                      e.target.value
+                                                    )
+                                              )
+                                            }
+                                          />
+                                        </label>
+                                      </div>
                                     </div>
                                   )
                                 )}
 
-                                {daySchedule.slots.length ===
-                                  0 && (
+                                {daySchedule.slots.length === 0 && (
                                   <p className="text-sm text-amber-700">
                                     This day is active but has no time slots.
                                   </p>

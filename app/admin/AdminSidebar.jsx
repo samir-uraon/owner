@@ -103,7 +103,7 @@ export default function AdminSidebar({
         `}
       >
         {/* Brand */}
-        <div className="flex h-[76px] items-center justify-between border-b border-gray-100 px-5">
+        <div className="flex h-[76px] items-center shadow-sm justify-between border-b border-gray-100 px-5">
           <Link
             href="/admin"
             onClick={closeMobile}
@@ -138,7 +138,7 @@ export default function AdminSidebar({
         <nav className="flex-1 space-y-7 overflow-y-auto px-4 py-6">
           {navigation.map((group) => (
             <div key={group.title}>
-              <p className="mb-3 px-3 text-[10px] font-bold tracking-[0.16em] text-gray-400">
+              <p className="mb-3 px-3 text-[10px] font-bold tracking-[0.16em] text-gray-400 active:scale-110">
                 {group.title}
               </p>
 
@@ -153,14 +153,16 @@ export default function AdminSidebar({
                       href={item.href}
                       onClick={closeMobile}
                       className={`
-                        group flex items-center justify-between rounded-xl
-                        px-3 py-3 text-[13px] font-medium transition-all
-                        ${
-                          active
-                            ? "bg-violet-50 text-violet-700"
-                            : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
-                        }
-                      `}
+  group flex items-center justify-between rounded-xl
+  px-3 py-3 text-[13px] font-medium
+  transition-all duration-150
+  active:scale-[0.97]
+  ${
+    active
+      ? "bg-violet-50 text-violet-700"
+      : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+  }
+`}
                     >
                       <span className="flex items-center gap-3">
                         <Icon

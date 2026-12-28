@@ -41,7 +41,8 @@ import {
 import Image from "next/image";
 import { toast } from "react-toastify";
 import GoUpButton from "../goToUpButton";
- 
+ import EnableNotifications from "@/components/EnableNotification";
+
 
 const API = {
   schedule: "/api/team/schedule",
@@ -599,6 +600,65 @@ function TeamProfile({
     );
   }, [profile?.holidays, profile?.holidayDates]);
 
+  const hasProfileChanges = useMemo(() => {
+    const normalizeStr = (val) => String(val ?? "").trim();
+
+    const baseChanged =
+      normalizeStr(form.name) !== normalizeStr(profile?.name) ||
+      normalizeStr(form.email).toLowerCase() !==
+        normalizeStr(profile?.email).toLowerCase() ||
+      normalizeStr(form.phone) !== normalizeStr(profile?.phone) ||
+      normalizeStr(form.experience) !== normalizeStr(profile?.experience) ||
+      normalizeStr(form.profileImage) !== normalizeStr(profile?.profileImage);
+
+    if (baseChanged) return true;
+
+    if (isDoctor) {
+      return (
+        normalizeStr(form.specialization) !==
+          normalizeStr(profile?.specialization) ||
+        normalizeStr(form.fee) !== normalizeStr(profile?.fee) ||
+        normalizeStr(form.duration) !== normalizeStr(profile?.duration)
+      );
+    }
+
+    const initialServices = normalizeTeamServices(
+      profile?.services,
+      profile
+    ).map((s) => s.name.trim());
+    const currentServices = form.services.map((s) => s.name.trim());
+
+    if (initialServices.length !== currentServices.length) return true;
+    return currentServices.some((name, idx) => name !== initialServices[idx]);
+  }, [form, profile, isDoctor]);
+
+  const hasScheduleChanges = useMemo(() => {
+    const initialSchedule = normalizeWeeklySchedule(schedule);
+
+    for (const day of DAYS_OF_WEEK) {
+      const initialSlots = initialSchedule[day]?.slots || [];
+      const currentSlots = weeklySchedule[day]?.slots || [];
+
+      if (initialSlots.length !== currentSlots.length) return true;
+
+      for (let i = 0; i < currentSlots.length; i += 1) {
+        const a = initialSlots[i];
+        const b = currentSlots[i];
+
+        if (
+          a.open !== b.open ||
+          a.close !== b.close ||
+          (isDoctor && a.checkupStartTime !== b.checkupStartTime) ||
+          String(a.capacity) !== String(b.capacity)
+        ) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }, [weeklySchedule, schedule, isDoctor]);
+
   async function saveHolidayDates(nextDates) {
     setSavingHolidays(true);
 
@@ -644,48 +704,9 @@ function TeamProfile({
         onProfileSaved?.(updatedProfile);
       }
 
-      if (savedDates.includes(today)) {
-        const slots = todaySlots || [];
-
-        if (slots.length === 0) {
-          toast.error(
-            "Holiday saved, but no today's schedule slots were found."
-          );
-          return;
-        }
-
-        const results = await Promise.all(
-          slots.map(async (slot) => {
-            try {
-              return await closeTodaySessionAndCancelBookings(slot);
-            } catch {
-              return false;
-            }
-          })
-        );
-
-        const failedCount = results.filter(
-          (success) => success !== true
-        ).length;
-
-        if (failedCount > 0) {
-          toast.error(
-            `Holiday saved. ${failedCount} session(s) could not be cancelled.`
-          );
-        } else {
-          toast.success(
-            "Holiday saved and all today's sessions cancelled."
-          );
-        }
-
-        return;
-      }
-
       toast.success("Holiday dates saved.");
     } catch (error) {
-      toast.error(
-        error.message || "Unable to save holiday dates."
-      );
+      toast.error(error.message || "Unable to save holiday dates.");
     } finally {
       setSavingHolidays(false);
     }
@@ -709,9 +730,7 @@ function TeamProfile({
   }
 
   function removeHolidayDate(dateToRemove) {
-    const nextDates = holidayDates.filter(
-      (date) => date !== dateToRemove
-    );
+    const nextDates = holidayDates.filter((date) => date !== dateToRemove);
     saveHolidayDates(nextDates);
   }
 
@@ -727,9 +746,7 @@ function TeamProfile({
       [day]: {
         ...previous[day],
         slots: previous[day].slots.map((slot, slotIndex) =>
-          slotIndex === index
-            ? { ...slot, [field]: value }
-            : slot
+          slotIndex === index ? { ...slot, [field]: value } : slot
         ),
       },
     }));
@@ -824,9 +841,7 @@ function TeamProfile({
     setForm((previous) => ({
       ...previous,
       services: previous.services.map((service, serviceIndex) =>
-        serviceIndex === index
-          ? { ...service, [field]: value }
-          : service
+        serviceIndex === index ? { ...service, [field]: value } : service
       ),
     }));
 
@@ -962,7 +977,7 @@ function TeamProfile({
   async function saveWeeklySchedule(event) {
     event.preventDefault();
 
-    if (savingSchedule) return;
+    if (savingSchedule || !hasScheduleChanges) return;
 
     const scheduleError = validateSchedule();
     if (scheduleError) {
@@ -1007,9 +1022,7 @@ function TeamProfile({
 
       if (!response.ok) {
         throw new Error(
-          result?.error ||
-            result?.message ||
-            "Unable to save schedule."
+          result?.error || result?.message || "Unable to save schedule."
         );
       }
 
@@ -1039,17 +1052,14 @@ function TeamProfile({
   async function saveProfile(event) {
     event.preventDefault();
 
-    if (saving || uploading) return;
+    if (saving || uploading || !hasProfileChanges) return;
 
     if (!form.name.trim()) {
       setError("Please enter your name.");
       return;
     }
 
-    if (
-      !isDoctor &&
-      form.services.some((service) => !service.name.trim())
-    ) {
+    if (!isDoctor && form.services.some((service) => !service.name.trim())) {
       setError("Please enter a name for every staff service.");
       return;
     }
@@ -1076,17 +1086,16 @@ function TeamProfile({
       const payload = {
         role,
         name: form.name.trim(),
+        email: form.email.trim().toLowerCase(),
         phone: form.phone.trim(),
         profileImage: form.profileImage,
-        experience:
-          form.experience === "" ? null : Number(form.experience),
+        experience: form.experience === "" ? null : Number(form.experience),
       };
 
       if (isDoctor) {
         payload.specialization = form.specialization.trim();
         payload.fee = Number(form.fee);
-        payload.duration =
-          form.duration === "" ? null : Number(form.duration);
+        payload.duration = form.duration === "" ? null : Number(form.duration);
 
         payload.services = [
           {
@@ -1105,9 +1114,7 @@ function TeamProfile({
         body: JSON.stringify(payload),
       });
 
-      const profileResult = await profileResponse
-        .json()
-        .catch(() => ({}));
+      const profileResult = await profileResponse.json().catch(() => ({}));
 
       if (!profileResponse.ok) {
         throw new Error(
@@ -1127,6 +1134,7 @@ function TeamProfile({
         ...profile,
         ...returnedProfile,
         name: payload.name,
+        email: payload.email,
         phone: payload.phone,
         profileImage: payload.profileImage,
         experience: payload.experience,
@@ -1154,10 +1162,7 @@ function TeamProfile({
     }
   }
 
-  const displayedServices = normalizeTeamServices(
-    profile?.services,
-    profile
-  );
+  const displayedServices = normalizeTeamServices(profile?.services, profile);
 
   return (
     <div className="space-y-5">
@@ -1235,9 +1240,7 @@ function TeamProfile({
                     <input
                       className={inputClass}
                       value={form.name}
-                      onChange={(event) =>
-                        update("name", event.target.value)
-                      }
+                      onChange={(event) => update("name", event.target.value)}
                       required
                       maxLength={100}
                       placeholder="Enter your full name"
@@ -1248,9 +1251,11 @@ function TeamProfile({
                     <input
                       className={inputClass}
                       value={form.email}
+                      onChange={(event) => update("email", event.target.value)}
                       type="email"
-                      disabled
-                      readOnly
+                      required
+                      maxLength={254}
+                      placeholder="Enter your email address"
                     />
                   </Field>
 
@@ -1258,9 +1263,7 @@ function TeamProfile({
                     <input
                       className={inputClass}
                       value={form.phone}
-                      onChange={(event) =>
-                        update("phone", event.target.value)
-                      }
+                      onChange={(event) => update("phone", event.target.value)}
                       type="tel"
                       maxLength={20}
                       placeholder="Enter phone number"
@@ -1371,9 +1374,7 @@ function TeamProfile({
               <section className="rounded-2xl border border-slate-200 p-4 sm:p-5">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                   <div>
-                    <h3 className="font-bold text-slate-900">
-                      Services
-                    </h3>
+                    <h3 className="font-bold text-slate-900">Services</h3>
                     <p className="mt-1 text-sm text-slate-500">
                       {isDoctor
                         ? "General Consultation is fixed. You can change its charge."
@@ -1468,18 +1469,20 @@ function TeamProfile({
                   Cancel
                 </button>
 
-                <button
-                  type="submit"
-                  disabled={saving || uploading}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {saving ? (
-                    <LoaderCircle size={17} className="animate-spin" />
-                  ) : (
-                    <Save size={17} />
-                  )}
-                  {saving ? "Saving profile..." : "Save profile"}
-                </button>
+                {hasProfileChanges && (
+                  <button
+                    type="submit"
+                    disabled={saving || uploading}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {saving ? (
+                      <LoaderCircle size={17} className="animate-spin" />
+                    ) : (
+                      <Save size={17} />
+                    )}
+                    {saving ? "Saving profile..." : "Save profile"}
+                  </button>
+                )}
               </div>
             </form>
           ) : (
@@ -1585,11 +1588,13 @@ function TeamProfile({
                   <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                     <h3 className="font-bold text-slate-900">Set holidays</h3>
                     <span className="text-xs text-slate-500">
-                      {holidayDates.length} upcoming date{holidayDates.length === 1 ? "" : "s"}
+                      {holidayDates.length} upcoming date
+                      {holidayDates.length === 1 ? "" : "s"}
                     </span>
                   </div>
                   <p className="mt-1 text-sm text-slate-500">
-                    Add individual dates when you are unavailable. Past dates expire automatically.
+                    Add individual dates when you are unavailable. Past dates
+                    expire automatically.
                   </p>
 
                   <div className="mt-4 flex flex-col gap-2 sm:flex-row">
@@ -1607,7 +1612,11 @@ function TeamProfile({
                       disabled={savingHolidays}
                       className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      {savingHolidays ? <LoaderCircle size={16} className="animate-spin" /> : <Plus size={16} />}
+                      {savingHolidays ? (
+                        <LoaderCircle size={16} className="animate-spin" />
+                      ) : (
+                        <Plus size={16} />
+                      )}
                       Add date
                     </button>
                   </div>
@@ -1624,8 +1633,12 @@ function TeamProfile({
                               <CalendarDays size={17} />
                             </div>
                             <div className="min-w-0">
-                              <p className="text-sm font-semibold text-slate-800">{formatDate(date)}</p>
-                              <p className="text-xs text-slate-500">Doctor unavailable</p>
+                              <p className="text-sm font-semibold text-slate-800">
+                                {formatDate(date)}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                Doctor unavailable
+                              </p>
                             </div>
                           </div>
                           <button
@@ -1816,18 +1829,20 @@ function TeamProfile({
                     Cancel
                   </button>
 
-                  <button
-                    type="submit"
-                    disabled={savingSchedule}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {savingSchedule ? (
-                      <LoaderCircle size={17} className="animate-spin" />
-                    ) : (
-                      <Save size={17} />
-                    )}
-                    {savingSchedule ? "Saving schedule..." : "Save schedule"}
-                  </button>
+                  {hasScheduleChanges && (
+                    <button
+                      type="submit"
+                      disabled={savingSchedule}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {savingSchedule ? (
+                        <LoaderCircle size={17} className="animate-spin" />
+                      ) : (
+                        <Save size={17} />
+                      )}
+                      {savingSchedule ? "Saving schedule..." : "Save schedule"}
+                    </button>
+                  )}
                 </div>
               </form>
             ) : (
@@ -4726,6 +4741,7 @@ async function sendPatientNotification(customer) {
 
         </main>
       </div>
+      <EnableNotifications/>
       <GoUpButton />
     </div>
   );

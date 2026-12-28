@@ -1,44 +1,33 @@
 
 import { NextResponse } from "next/server";
+import { ObjectId } from "mongodb";
+
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
 
  
-const BUSINESS_COLLECTIONS = [
-  "clinics",
-  "saloons",
-  "parlour",
-  "diagnostic",
-];
 
-const REFUND_COLLECTIONS = [
-  "refunds",
-  "refundRecords",
-  "paymentRecords",
-  "payments",
-];
+const REFUND_COLLECTION = "refunds";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
-const MAX_DOCUMENTS = 1000;
 
-const PROCESSED_STATUSES = [
-  "processed",
-  "completed",
-  "success",
-  "refunded",
-];
+// --------------------------------------------------
+// JSON RESPONSE
+// --------------------------------------------------
 
-const PENDING_STATUSES = [
-  "pending",
-  "initiated",
-  "processing",
-];
+function json(data, status = 200) {
+  return NextResponse.json(data, {
+    status,
+    headers: {
+      "Cache-Control": "no-store, max-age=0",
+    },
+  });
+}
 
-const FAILED_STATUSES = [
-  "failed",
-  "rejected",
-];
+// --------------------------------------------------
+// HELPERS
+// --------------------------------------------------
 
 function valueOf(...values) {
   return values.find(
@@ -58,318 +47,437 @@ function asObject(value) {
 }
 
 function toText(value, fallback = "") {
-  if (value === undefined || value === null || value === "") {
+  if (
+    value === undefined ||
+    value === null ||
+    value === ""
+  ) {
     return fallback;
   }
 
+  if (value instanceof ObjectId) {
+    return value.toString();
+  }
+
   if (typeof value === "object") {
-    if (value.$oid) return String(value.$oid);
-    if (value._id) return String(value._id);
+    if (value.$oid) {
+      return String(value.$oid);
+    }
+
+    if (value._id) {
+      return toText(value._id, fallback);
+    }
+
     return fallback;
   }
 
   return String(value);
 }
 
-function normalizeStatus(status, refundId) {
+function toNumber(value) {
+  if (
+    value === undefined ||
+    value === null ||
+    value === ""
+  ) {
+    return null;
+  }
+
+  const number = Number(value);
+
+  return Number.isFinite(number) ? number : null;
+}
+
+// --------------------------------------------------
+// STATUS NORMALIZATION
+// --------------------------------------------------
+
+function normalizeStatus(status) {
   const normalized = String(status || "")
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/^refund-/, "");
 
   if (!normalized) {
-    return refundId ? "initiated" : "unknown";
+    return "unknown";
   }
 
   if (
-    ["processed", "completed", "success", "refunded"].includes(
-      normalized
-    )
+    ["processed", "completed", "success", "refunded"]
+      .includes(normalized)
   ) {
     return "processed";
   }
 
   if (
-    ["pending", "initiated", "processing", "created"].includes(
-      normalized
-    )
+    ["pending", "initiated", "processing", "created"]
+      .includes(normalized)
   ) {
-    return normalized === "created" ? "initiated" : normalized;
+    return normalized === "created"
+      ? "initiated"
+      : normalized;
   }
 
-  if (["failed", "rejected"].includes(normalized)) {
+  if (
+    ["failed", "rejected"].includes(normalized)
+  ) {
     return normalized;
   }
 
   return normalized;
 }
 
-function hasRefundInformation(...sources) {
-  return sources.some((source) => {
-    const data = asObject(source);
+// --------------------------------------------------
+// CUSTOMER INFORMATION
+// --------------------------------------------------
 
-    return Boolean(
-      data.refundId ||
-      data.refund_id ||
-      data.refundStatus ||
-      data.refund_status ||
-      data.refundAmount ||
-      data.refund_amount ||
-      data.refundAt ||
-      data.refund_at ||
-      data.refund ||
-      data.refunds
-    );
-  });
-}
-
-function getRefundEntries(booking) {
-  const paymentRecord = asObject(booking.paymentRecord);
-  const paymentOrders = booking.paymentOrders;
-  const refundObject = asObject(booking.refund);
-
-  const orders = Array.isArray(paymentOrders)
-    ? paymentOrders
-    : paymentOrders
-      ? [paymentOrders]
-      : [];
-
-  const candidates = [
-    {
-      payment: paymentRecord,
-      refund: asObject(paymentRecord.refund),
-    },
-    ...orders.map((payment) => ({
-      payment: asObject(payment),
-      refund: asObject(payment?.refund),
-    })),
-    {
-      payment: booking,
-      refund: refundObject,
-    },
-  ];
-
-  if (Array.isArray(booking.refunds)) {
-    for (const refund of booking.refunds) {
-      candidates.push({
-        payment: paymentRecord,
-        refund: asObject(refund),
-      });
-    }
-  }
-
-  return candidates.filter(({ payment, refund }) =>
-    hasRefundInformation(payment, refund)
-  );
-}
-
-function getBusinessName(business) {
-  const data = asObject(business);
-
-  return valueOf(
-    data.name,
-    data.businessName,
-    data.clinicName,
-    data.saloonName,
-    data.parlourName,
-    data.diagnosticName
-  );
-}
-
-function getCustomer(booking) {
-  const user = asObject(
-    booking.user || booking.customer || booking.profile
-  );
+function getCustomer(record) {
+  const customer = asObject(record.customer);
+  const user = asObject(record.user);
 
   return {
     name: toText(
       valueOf(
-        booking.customerName,
-        booking.userName,
-        booking.name,
+        customer.name,
+        customer.fullName,
+        record.customerName,
         user.name,
-        user.fullName
+        record.userName
       ),
       "Unknown"
     ),
+
     email: toText(
       valueOf(
-        booking.customerEmail,
-        booking.email,
-        user.email
+        user.email,
+        record.userEmail,
+        record.customerEmail
+      )
+    ),
+
+    phone: toText(
+      valueOf(
+        customer.phone,
+        customer.mobile,
+        record.customerPhone,
+        user.phone
+      )
+    ),
+
+    bookingFor: toText(
+      valueOf(
+        customer.bookingFor,
+        record.bookingFor
+      )
+    ),
+
+    age: valueOf(
+      customer.age,
+      record.customerAge
+    ) ?? null,
+
+    gender: toText(
+      valueOf(
+        customer.gender,
+        record.customerGender
       )
     ),
   };
 }
 
-function normalizeRefund({
-  refund,
-  payment,
-  booking,
-  business,
-  category,
-  sourceId,
-}) {
-  const refundData = asObject(refund);
-  const paymentData = asObject(payment);
-  const bookingData = asObject(booking);
+// --------------------------------------------------
+// REFUND NORMALIZATION
+// --------------------------------------------------
 
-  const refundId = valueOf(
-    refundData.refundId,
-    refundData.refund_id,
-    refundData.id,
-    paymentData.refundId,
-    paymentData.refund_id,
-    bookingData.refundId,
-    bookingData.refund_id
+function normalizeRefund(document) {
+  const record = asObject(document);
+
+  const customer = getCustomer(record);
+
+  // ----------------------------------------------
+  // MONGODB DOCUMENT ID
+  // ----------------------------------------------
+
+  const sourceDocumentId = toText(
+    record._id
   );
 
-  const paymentId = valueOf(
-    refundData.paymentId,
-    refundData.payment_id,
-    paymentData.paymentId,
-    paymentData.razorpayPaymentId,
-    paymentData.razorpay_payment_id,
-    bookingData.paymentId,
-    bookingData.razorpayPaymentId
+  // ----------------------------------------------
+  // REFUND ID
+  // ----------------------------------------------
+
+  // Your current schema stores Razorpay IDs
+  // in refundId, for example: rfnd_xxxxx.
+
+  const refundId = toText(
+    record.refundId,
+    "Not available"
   );
 
-  const orderId = valueOf(
-    refundData.orderId,
-    refundData.order_id,
-    paymentData.orderId,
-    paymentData.razorpayOrderId,
-    paymentData.razorpay_order_id,
-    bookingData.orderId,
-    bookingData.razorpayOrderId
+  const razorpayRefundId = toText(
+    valueOf(
+      record.razorpayRefundId,
+      record.razorpay_refund_id,
+      record.refundId
+    ),
+    "Not available"
   );
 
-  // Prefer an explicit refund amount. Never silently substitute
-  // the original payment amount.
-  const amount = valueOf(
-    refundData.refundAmount,
-    refundData.amount,
-    refundData.amountPaid,
-    paymentData.refundAmount,
-    paymentData.refund_amount,
-    bookingData.refundAmount,
-    bookingData.refund_amount
+  // ----------------------------------------------
+  // PAYMENT INFORMATION
+  // ----------------------------------------------
+
+  const paymentId = toText(
+    valueOf(
+      record.razorpayPaymentId,
+      record.paymentId,
+      record.razorpay_payment_id
+    ),
+    "Not available"
   );
+
+  const orderId = toText(
+    valueOf(
+      record.razorpayOrderId,
+      record.orderId,
+      record.razorpay_order_id
+    ),
+    "Not available"
+  );
+
+  // ----------------------------------------------
+  // AMOUNT
+  // ----------------------------------------------
+
+  // Your refunds collection stores INR amounts.
+  // Example: 1000 = ₹1,000.
+
+  const refundAmount = toNumber(
+    record.refundAmount
+  );
+
+  const originalPaymentAmount = toNumber(
+    record.originalPaymentAmount
+  );
+
+  // Razorpay expects paise.
+
+  const refundAmountPaise =
+    refundAmount !== null
+      ? Math.round(refundAmount * 100)
+      : null;
+
+  // ----------------------------------------------
+  // STATUS
+  // ----------------------------------------------
 
   const status = normalizeStatus(
-    valueOf(
-      refundData.refundStatus,
-      refundData.refund_status,
-      refundData.status,
-      paymentData.refundStatus,
-      paymentData.refund_status,
-      bookingData.refundStatus,
-      bookingData.refund_status
-    ),
-    refundId
+    record.refundStatus
   );
 
-  const createdAt = valueOf(
-    refundData.createdAt,
-    refundData.refundAt,
-    refundData.refund_at,
-    refundData.processedAt,
-    refundData.updatedAt,
-    paymentData.refundAt,
-    paymentData.refund_at,
-    bookingData.refundAt,
-    bookingData.refund_at
+  const paymentStatus = toText(
+    record.paymentStatus,
+    "unknown"
   );
 
-  const customer = getCustomer(bookingData);
+  // ----------------------------------------------
+  // BOOKING INFORMATION
+  // ----------------------------------------------
 
-  const businessName = getBusinessName(business);
+  const appointment = asObject(
+    record.appointment
+  );
+
+  const bookingId = toText(
+    record.bookingId,
+    "Not available"
+  );
 
   const bookingReference = toText(
-    valueOf(
-      bookingData.bookingReference,
-      bookingData.bookingId,
-      bookingData._id
-    ),
+    record.bookingReference,
     "Not available"
   );
 
-  const normalizedRefundId = toText(
-    refundId,
-    "Not available"
+  // ----------------------------------------------
+  // BUSINESS INFORMATION
+  // ----------------------------------------------
+
+  const businessName = toText(
+    record.businessName,
+    "Unknown"
   );
+
+  const category = toText(
+    record.category,
+    "unknown"
+  );
+
+  // ----------------------------------------------
+  // DATE INFORMATION
+  // ----------------------------------------------
+
+  const refundInitiatedAt = valueOf(
+    record.refundInitiatedAt,
+    record.createdAt
+  );
+
+  const refundProcessedAt = valueOf(
+    record.refundProcessedAt,
+    record.processedAt,
+    null
+  );
+
+  // ----------------------------------------------
+  // RETURN
+  // ----------------------------------------------
 
   return {
-    id:
-      normalizedRefundId !== "Not available"
-        ? normalizedRefundId
-        : `${sourceId}-${bookingReference}-${toText(paymentId)}`,
+    id: sourceDocumentId,
 
-    refundId: normalizedRefundId,
+    // Database identifiers
+    source: REFUND_COLLECTION,
+    sourceDocumentId,
 
-    paymentId: toText(paymentId, "Not available"),
+    // Refund identifiers
+    refundId,
+    razorpayRefundId,
 
-    orderId: toText(orderId, "Not available"),
+    // Payment identifiers
+    paymentId,
+    razorpayPaymentId: paymentId,
+    orderId,
+    razorpayOrderId: orderId,
 
+    // Booking
+    bookingId,
     bookingReference,
+    bookingType: toText(record.bookingType),
+    token: toText(record.token, "—"),
 
+    // Customer
     customer: customer.name,
-
+    customerName: customer.name,
     customerEmail: customer.email,
+    customerPhone: customer.phone,
+    bookingFor: customer.bookingFor,
+    customerAge: customer.age,
+    customerGender: customer.gender,
 
-    business: toText(businessName, "Unknown"),
+    userId: toText(record.userId),
+    userName: toText(record.userName),
+    userEmail: toText(record.userEmail),
 
-    category: category || "unknown",
+    // Business
+    business: businessName,
+    businessName,
+    businessId: toText(record.businessId),
+    category,
+    collection: toText(record.collection),
 
-    amount:
-      amount !== undefined && amount !== null
-        ? Number(amount)
-        : null,
+    ownerId: toText(record.ownerId),
+    ownerName: toText(record.ownerName),
+    ownerEmail: toText(record.ownerEmail),
 
-    currency: toText(
-      valueOf(
-        refundData.currency,
-        paymentData.currency,
-        bookingData.currency
-      ),
-      "INR"
-    ),
+    providerId: toText(record.providerId),
+    providerName: toText(record.providerName),
 
+    serviceName: toText(record.serviceName),
+    address: toText(record.address),
+
+    // Appointment
+    appointment: {
+      date: toText(appointment.date),
+      time: toText(appointment.time),
+      slot: asObject(appointment.slot),
+    },
+
+    appointmentDate: toText(appointment.date),
+    appointmentTime: toText(appointment.time),
+
+    duration: toNumber(record.duration),
+    priority: toText(record.priority),
+
+    // Amounts in rupees
+    amount: refundAmount,
+    refundAmount,
+    originalPaymentAmount,
+
+    // Amount in paise for Razorpay API
+    refundAmountPaise,
+
+    currency: toText(record.currency, "INR"),
+
+    // Status
     status,
+    refundStatus: status,
+    paymentStatus,
 
+    // Cancellation
     reason: toText(
       valueOf(
-        refundData.refundReason,
-        refundData.reason,
-        paymentData.refundReason,
-        bookingData.refundReason,
-        bookingData.cancellationReason
+        record.cancellationReason,
+        record.refundReason,
+        record.reason
       )
     ),
 
-    createdAt: createdAt || null,
+    cancellationReason: toText(
+      record.cancellationReason
+    ),
 
-    source: sourceId,
+    cancelledBy: toText(record.cancelledBy),
+
+    // Refund timing
+    refundExpectedDays: toText(
+      record.refundExpectedDays
+    ),
+
+    refundInitiatedAt:
+      refundInitiatedAt || null,
+
+    refundProcessedAt:
+      refundProcessedAt || null,
+
+    createdAt: record.createdAt || null,
+    updatedAt: record.updatedAt || null,
   };
 }
+
+// --------------------------------------------------
+// SEARCH
+// --------------------------------------------------
 
 function matchesSearch(refund, search) {
   if (!search) return true;
 
   const searchable = [
     refund.refundId,
+    refund.razorpayRefundId,
     refund.paymentId,
     refund.orderId,
+    refund.bookingId,
     refund.bookingReference,
+    refund.token,
     refund.customer,
     refund.customerEmail,
+    refund.customerPhone,
     refund.business,
+    refund.businessId,
+    refund.providerName,
+    refund.serviceName,
     refund.reason,
+    refund.address,
+    refund.ownerName,
   ]
     .join(" ")
     .toLowerCase();
 
   return searchable.includes(search);
 }
+
+// --------------------------------------------------
+// DATE
+// --------------------------------------------------
 
 function getDateValue(value) {
   if (!value) return 0;
@@ -379,37 +487,66 @@ function getDateValue(value) {
   return Number.isFinite(date) ? date : 0;
 }
 
+// --------------------------------------------------
+// SUMMARY
+// --------------------------------------------------
+
 function getSummary(refunds) {
+  const processed = refunds.filter(
+    (item) => item.status === "processed"
+  );
+
+  const totalRefundAmount = processed.reduce(
+    (total, item) =>
+      total + (Number(item.refundAmount) || 0),
+    0
+  );
+
   return {
     total: refunds.length,
 
-    processed: refunds.filter((item) =>
-      PROCESSED_STATUSES.includes(item.status)
+    processed: processed.length,
+
+    pending: refunds.filter(
+      (item) =>
+        ["pending", "initiated", "processing"]
+          .includes(item.status)
     ).length,
 
-    pending: refunds.filter((item) =>
-      PENDING_STATUSES.includes(item.status)
+    failed: refunds.filter(
+      (item) =>
+        ["failed", "rejected"].includes(item.status)
     ).length,
 
-    failed: refunds.filter((item) =>
-      FAILED_STATUSES.includes(item.status)
-    ).length,
+    totalRefundAmount,
+
+    // Amount is already in rupees.
+    totalRefundAmountInRupees:
+      totalRefundAmount,
   };
 }
 
+// --------------------------------------------------
+// GET: ADMIN REFUNDS
+// --------------------------------------------------
+
 export async function GET(request) {
   try {
+    // 1. ADMIN AUTHENTICATION
+
     const admin = await getAdminSession();
 
     if (!admin) {
-      return NextResponse.json(
+      return json(
         {
           success: false,
           message: "Unauthorized",
         },
-        { status: 401 }
+        401
       );
     }
+
+    // 2. QUERY PARAMETERS
 
     const { searchParams } = new URL(request.url);
 
@@ -427,7 +564,10 @@ export async function GET(request) {
 
     const page = Math.max(
       1,
-      Number.parseInt(searchParams.get("page") || "1", 10) || 1
+      Number.parseInt(
+        searchParams.get("page") || "1",
+        10
+      ) || 1
     );
 
     const limit = Math.min(
@@ -435,200 +575,147 @@ export async function GET(request) {
       Math.max(
         1,
         Number.parseInt(
-          searchParams.get("limit") || DEFAULT_LIMIT,
+          searchParams.get("limit") ||
+            String(DEFAULT_LIMIT),
           10
         ) || DEFAULT_LIMIT
       )
     );
 
+    // 3. DATABASE
+
     const client = await clientPromise;
-    const db = client.db(process.env.MONGODB || "rahul");
 
-    const refunds = [];
-    const seen = new Set();
+    const db = client.db(
+      process.env.MONGODB || "rahul"
+    );
 
-    function addRefund(record) {
-      const key =
-        record.refundId !== "Not available"
-          ? `refund:${record.refundId}`
-          : [
-              record.source,
-              record.bookingReference,
-              record.paymentId,
-              record.status,
-            ].join(":");
+    const collection = db.collection(
+      REFUND_COLLECTION
+    );
 
-      if (seen.has(key)) return;
+    // 4. LOAD REFUND RECORDS
 
-      seen.add(key);
-      refunds.push(record);
-    }
-
-    // Find existing collections first.
-    const existingCollections = await db
-      .listCollections({}, { nameOnly: true })
+    const documents = await collection
+      .find({
+        $or: [
+          { refundStatus: { $exists: true } },
+          { refundId: { $exists: true } },
+          { refundAmount: { $exists: true } },
+        ],
+      })
+      .sort({
+        refundInitiatedAt: -1,
+        createdAt: -1,
+        updatedAt: -1,
+      })
+      .limit(10000)
       .toArray();
 
-    const existingNames = new Set(
-      existingCollections.map((item) => item.name)
+    // 5. NORMALIZE
+
+    let refunds = documents.map(
+      normalizeRefund
     );
 
-    // 1. Standalone refund/payment collections.
-    for (const collectionName of REFUND_COLLECTIONS) {
-      if (!existingNames.has(collectionName)) continue;
+    // 6. REMOVE DUPLICATES
 
-      const documents = await db
-        .collection(collectionName)
-        .find({})
-        .sort({ createdAt: -1 })
-        .limit(MAX_DOCUMENTS)
-        .toArray();
+    const seen = new Set();
 
-      for (const document of documents) {
-        const entries = getRefundEntries(document);
-
-        if (entries.length) {
-          for (const entry of entries) {
-            addRefund(
-              normalizeRefund({
-                refund: entry.refund,
-                payment: entry.payment,
-                booking: document,
-                business: null,
-                category: "standalone",
-                sourceId: collectionName,
-              })
-            );
-          }
-        } else if (
-          hasRefundInformation(document)
-        ) {
-          addRefund(
-            normalizeRefund({
-              refund: document.refund || document,
-              payment: document,
-              booking: document,
-              business: null,
-              category: "standalone",
-              sourceId: collectionName,
-            })
-          );
-        }
+    refunds = refunds.filter((refund) => {
+      if (!refund.sourceDocumentId) {
+        return false;
       }
-    }
 
-    // 2. Refunds embedded in business bookings.
-    for (const collectionName of BUSINESS_COLLECTIONS) {
-      if (!existingNames.has(collectionName)) continue;
-
-      const documents = await db
-        .collection(collectionName)
-        .find(
-          {
-            bookings: {
-              $exists: true,
-              $ne: [],
-            },
-          },
-          {
-            projection: {
-              name: 1,
-              businessName: 1,
-              clinicName: 1,
-              saloonName: 1,
-              parlourName: 1,
-              diagnosticName: 1,
-              bookings: 1,
-            },
-          }
-        )
-        .limit(MAX_DOCUMENTS)
-        .toArray();
-
-      for (const business of documents) {
-        const bookings = Array.isArray(business.bookings)
-          ? business.bookings
-          : [];
-
-        for (const booking of bookings) {
-          const entries = getRefundEntries(booking);
-
-          for (const entry of entries) {
-            addRefund(
-              normalizeRefund({
-                refund: entry.refund,
-                payment: entry.payment,
-                booking,
-                business,
-                category: collectionName,
-                sourceId: collectionName,
-              })
-            );
-          }
-        }
+      if (seen.has(refund.sourceDocumentId)) {
+        return false;
       }
-    }
 
-    // 3. Sort all discovered refund records.
+      seen.add(refund.sourceDocumentId);
+
+      return true;
+    });
+
+    // 7. SORT
+
     refunds.sort(
       (a, b) =>
-        getDateValue(b.createdAt) -
-        getDateValue(a.createdAt)
+        getDateValue(
+          b.refundInitiatedAt || b.createdAt
+        ) -
+        getDateValue(
+          a.refundInitiatedAt || a.createdAt
+        )
     );
 
-    // Summary is calculated across all discovered refunds.
+    // 8. SUMMARY
+    // Summary is calculated before search/status filters.
+
     const summary = getSummary(refunds);
 
-    // 4. Apply search and status filters.
-    let filtered = refunds.filter((refund) =>
-      matchesSearch(refund, search)
+    // 9. SEARCH
+
+    let filtered = refunds.filter(
+      (refund) =>
+        matchesSearch(refund, search)
     );
+
+    // 10. STATUS FILTER
 
     if (statusFilter !== "all") {
       filtered = filtered.filter(
-        (refund) => refund.status === statusFilter
+        (refund) =>
+          refund.status === statusFilter
       );
     }
 
+    // 11. PAGINATION
+
     const total = filtered.length;
+
     const totalPages = Math.max(
       1,
       Math.ceil(total / limit)
     );
 
-    const safePage = Math.min(page, totalPages);
+    const safePage = Math.min(
+      page,
+      totalPages
+    );
+
     const start = (safePage - 1) * limit;
 
-    return NextResponse.json(
-      {
-        success: true,
+    // 12. RESPONSE
 
-        refunds: filtered.slice(start, start + limit),
+    return json({
+      success: true,
 
-        summary,
+      refunds: filtered.slice(
+        start,
+        start + limit
+      ),
 
-        pagination: {
-          page: safePage,
-          limit,
-          total,
-          totalPages,
-        },
+      summary,
+
+      pagination: {
+        page: safePage,
+        limit,
+        total,
+        totalPages,
       },
-      {
-        headers: {
-          "Cache-Control": "no-store, max-age=0",
-        },
-      }
-    );
+    });
   } catch (error) {
-    console.error("ADMIN_REFUNDS_ERROR:", error);
+    console.error(
+      "ADMIN_REFUNDS_ERROR:",
+      error
+    );
 
-    return NextResponse.json(
+    return json(
       {
         success: false,
-        message: "Failed to load refund records",
+        message: "Failed to load refund records.",
       },
-      { status: 500 }
+      500
     );
   }
 }

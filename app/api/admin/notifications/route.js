@@ -1,515 +1,1031 @@
 
-"use client";
+import { NextResponse } from "next/server";
+import { ObjectId } from "mongodb";
+import webpush from "web-push";
 
-import { useCallback, useEffect, useState } from "react";
-import {
-  RefreshCw,
-  Users,
-  Store,
-  CalendarCheck,
-  IndianRupee,
-  CheckCircle2,
-  XCircle,
-  RotateCcw,
-  TrendingUp,
-  BarChart3,
-  Activity,
-  AlertCircle,
-} from "lucide-react";
+import clientPromise from "@/lib/mongodb";
+import { getAdminSession } from "@/lib/admin-auth";
 
-const EMPTY_DATA = {
-  overview: {
-    totalUsers: 0,
-    totalOwners: 0,
-    totalBusinesses: 0,
-    totalBookings: 0,
-    completedBookings: 0,
-    cancelledBookings: 0,
-    refundedBookings: 0,
-    totalPaymentAmount: 0,
-    successfulPayments: 0,
-    completionRate: 0,
-    cancellationRate: 0,
-  },
-  businessesByCategory: [],
-  bookingsByCategory: [],
-  bookingStatuses: {},
-  paymentStatuses: {},
-  monthlyBookings: [],
+
+
+const DB_NAME = "rahul";
+const HISTORY_COLLECTION = "notifications";
+const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
+
+const PAGE_SIZE = 10;
+const BATCH_SIZE = 100;
+
+// ==========================================
+// AUDIENCES
+// ==========================================
+
+const AUDIENCES = {
+  users: [{ collection: "users", role: "user" }],
+  owners: [{ collection: "owners", role: "owner" }],
+  staff: [{ collection: "team", role: "staff" }],
+  doctors: [{ collection: "team", role: "doctor" }],
+  everyone: [
+    { collection: "users", role: "user" },
+    { collection: "owners", role: "owner" },
+    { collection: "team", role: "staff" },
+    { collection: "team", role: "doctor" },
+  ],
 };
 
-function formatNumber(value) {
-  return Number(value || 0).toLocaleString("en-IN");
+const ACCOUNT_TYPES = {
+  user: { collection: "users", role: "user" },
+  owner: { collection: "owners", role: "owner" },
+  staff: { collection: "team", role: "staff" },
+  doctor: { collection: "team", role: "doctor" },
+};
+
+// ==========================================
+// VAPID CONFIGURATION
+// ==========================================
+
+const publicKey =
+  process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+
+const privateKey =
+  process.env.VAPID_PRIVATE_KEY?.trim();
+
+const subject =
+  process.env.VAPID_SUBJECT?.trim() ||
+  "mailto:admin@zeriy.com";
+
+let vapidConfigured = false;
+
+if (publicKey && privateKey) {
+  try {
+    webpush.setVapidDetails(
+      subject,
+      publicKey,
+      privateKey
+    );
+
+    vapidConfigured = true;
+  } catch (error) {
+    console.error("VAPID configuration error:", error.message);
+  }
 }
 
-function formatMoney(value) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(value || 0));
+// ==========================================
+// GENERAL HELPERS
+// ==========================================
+
+function json(data, status = 200) {
+  return NextResponse.json(data, { status });
 }
 
-function MetricCard({
-  title,
-  value,
-  description,
-  icon: Icon,
-  iconClass = "bg-violet-50 text-violet-600",
-}) {
+function isValidExpoToken(token) {
   return (
-    <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-gray-500">{title}</p>
-          <p className="mt-2 break-words text-2xl font-bold tracking-tight text-gray-900">
-            {value}
-          </p>
-          <p className="mt-1 text-xs text-gray-400">{description}</p>
-        </div>
-
-        <div className={`rounded-xl p-3 ${iconClass}`}>
-          <Icon size={21} />
-        </div>
-      </div>
-    </div>
+    typeof token === "string" &&
+    /^(ExpoPushToken|ExponentPushToken)\[[^\]]+\]$/.test(
+      token
+    )
   );
 }
 
-function ProgressRow({ label, value, total, color = "bg-violet-500" }) {
-  const percentage = total > 0
-    ? Math.min(100, (value / total) * 100)
-    : 0;
+function getExpoToken(item) {
+  if (typeof item === "string") {
+    return item;
+  }
 
+  if (item && typeof item === "object") {
+    return (
+      item.token ||
+      item.pushToken ||
+      item.expoPushToken ||
+      item.value ||
+      null
+    );
+  }
+
+  return null;
+}
+
+function isValidSubscription(subscription) {
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-3 text-sm">
-        <span className="font-medium text-gray-700">{label}</span>
-        <span className="font-semibold tabular-nums text-gray-900">
-          {formatNumber(value)}
-        </span>
-      </div>
-
-      <div className="h-2.5 overflow-hidden rounded-full bg-gray-100">
-        <div
-          className={`h-full rounded-full transition-all duration-500 ${color}`}
-          style={{ width: `${percentage}%` }}
-        />
-      </div>
-    </div>
+    typeof subscription?.endpoint === "string" &&
+    subscription.endpoint.startsWith("https://") &&
+    typeof subscription?.keys?.p256dh === "string" &&
+    typeof subscription?.keys?.auth === "string"
   );
 }
 
-function Panel({ title, description, icon: Icon, children }) {
+function getEmptyResult(totalAccounts = 0) {
+  return {
+    totalAccounts,
+    sent: 0,
+    failed: 0,
+    expired: 0,
+    withoutSubscription: 0,
+  };
+}
+
+function getAccountRole(collectionName, account) {
+  if (collectionName === "users") return "user";
+  if (collectionName === "owners") return "owner";
+
+  return String(account.role || "")
+    .trim()
+    .toLowerCase();
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isMatchingRole(collectionName, account, expectedRole) {
   return (
-    <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-      <div className="mb-5 flex items-start gap-3">
-        <div className="rounded-xl bg-violet-50 p-2.5 text-violet-600">
-          <Icon size={19} />
-        </div>
-
-        <div>
-          <h2 className="font-bold text-gray-900">{title}</h2>
-          <p className="mt-0.5 text-xs text-gray-400">{description}</p>
-        </div>
-      </div>
-
-      {children}
-    </section>
+    getAccountRole(collectionName, account) === expectedRole
   );
 }
 
-export default function AdminReportsPage() {
-  const [data, setData] = useState(EMPTY_DATA);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [generatedAt, setGeneratedAt] = useState(null);
+// ==========================================
+// LATEST PUSH METHOD
+// ==========================================
 
-  const fetchReports = useCallback(async () => {
+function getTimestamp(value) {
+  if (!value) return 0;
+
+  const timestamp = new Date(value).getTime();
+
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function getLatestPushMethod(recipient) {
+  const webEnabled =
+    recipient.webPushEnabled === true;
+
+  const expoEnabled =
+    recipient.expoPushEnabled === true;
+
+  // Only one method enabled.
+  if (webEnabled && !expoEnabled) {
+    return "web";
+  }
+
+  if (expoEnabled && !webEnabled) {
+    return "expo";
+  }
+
+  // Neither enabled.
+  if (!webEnabled && !expoEnabled) {
+    return null;
+  }
+
+  const webUpdatedAt = getTimestamp(
+    recipient.webPushUpdatedAt
+  );
+
+  const expoUpdatedAt = getTimestamp(
+    recipient.expoPushUpdatedAt
+  );
+
+  // Expo is newer.
+  if (expoUpdatedAt > webUpdatedAt) {
+    return "expo";
+  }
+
+  // Web is newer or timestamps are equal.
+  return "web";
+}
+
+// ==========================================
+// PUSH DEBUG INFORMATION
+// ==========================================
+
+function getPushDebugInfo(recipient) {
+  const entries = Array.isArray(recipient.expoPushTokens)
+    ? recipient.expoPushTokens
+    : [];
+
+  return {
+    selectedMethod: getLatestPushMethod(recipient),
+    webPushEnabled: recipient.webPushEnabled === true,
+    expoPushEnabled: recipient.expoPushEnabled === true,
+    webUpdatedAt: recipient.webPushUpdatedAt || null,
+    expoUpdatedAt: recipient.expoPushUpdatedAt || null,
+    hasWebSubscription: isValidSubscription(
+      recipient.webPushSubscription
+    ),
+    expoTokenCount: entries.filter((item) =>
+      isValidExpoToken(getExpoToken(item))
+    ).length,
+  };
+}
+
+// ==========================================
+// ADMIN AUTHENTICATION
+// ==========================================
+
+async function authenticateAdmin() {
+  const session = await getAdminSession();
+
+  if (!session) return null;
+
+  return session;
+}
+
+// ==========================================
+// FIND ONE PARTICULAR ACCOUNT
+// ==========================================
+
+async function findIndividualAccount(db, email, accountType) {
+  const accountConfig = ACCOUNT_TYPES[accountType];
+
+  if (!accountConfig) {
+    return null;
+  }
+
+  const collection = db.collection(
+    accountConfig.collection
+  );
+
+  const account = await collection.findOne({
+    email: {
+      $regex: `^${escapeRegex(email)}$`,
+      $options: "i",
+    },
+  });
+
+  if (!account) {
+    return null;
+  }
+
+  if (
+    !isMatchingRole(
+      accountConfig.collection,
+      account,
+      accountConfig.role
+    )
+  ) {
+    return null;
+  }
+
+  return {
+    account,
+    collectionName: accountConfig.collection,
+    role: accountConfig.role,
+  };
+}
+
+// ==========================================
+// WEB PUSH
+// ==========================================
+
+async function sendWebPush(
+  collection,
+  recipient,
+  notification
+) {
+  if (recipient.webPushEnabled !== true) {
+    return { status: "skipped" };
+  }
+
+  const subscription =
+    recipient.webPushSubscription;
+
+  if (!isValidSubscription(subscription)) {
+    return { status: "missing" };
+  }
+
+  if (!vapidConfigured) {
+    console.error(
+      "Web Push failed: VAPID configuration is missing."
+    );
+
+    return { status: "failed" };
+  }
+
+  try {
+    await webpush.sendNotification(
+      subscription,
+      JSON.stringify({
+        title: notification.title,
+        body: notification.body,
+        url: notification.url,
+        icon: "/logo.png",
+        badge: "/logo.png",
+        notificationId: notification.notificationId,
+      }),
+      {
+        TTL: 3600,
+        urgency: "high",
+      }
+    );
+
+    return { status: "sent" };
+  } catch (error) {
+    console.error("Admin Web Push error:", {
+      statusCode: error.statusCode || null,
+      message: error.message,
+    });
+
+    if (
+      error.statusCode === 404 ||
+      error.statusCode === 410
+    ) {
+      await collection.updateOne(
+        {
+          _id: recipient._id,
+          "webPushSubscription.endpoint":
+            subscription.endpoint,
+        },
+        {
+          $unset: {
+            webPushSubscription: "",
+          },
+          $set: {
+            webPushEnabled: false,
+            webPushUpdatedAt: new Date(),
+          },
+        }
+      );
+
+      return { status: "expired" };
+    }
+
+    return { status: "failed" };
+  }
+}
+
+// ==========================================
+// REMOVE EXPIRED EXPO TOKENS
+// ==========================================
+
+async function removeExpiredExpoTokens(
+  collection,
+  recipient,
+  invalidTokens
+) {
+  if (!invalidTokens.length) return;
+
+  const uniqueTokens = [...new Set(invalidTokens)];
+
+  await collection.updateOne(
+    { _id: recipient._id },
+    {
+      $pull: {
+        expoPushTokens: {
+          $or: [
+            { $in: uniqueTokens },
+            { token: { $in: uniqueTokens } },
+            { pushToken: { $in: uniqueTokens } },
+            { expoPushToken: { $in: uniqueTokens } },
+            { value: { $in: uniqueTokens } },
+          ],
+        },
+      },
+    }
+  );
+
+  console.log("Expired Expo tokens removed:", {
+    accountId: recipient._id.toString(),
+    count: uniqueTokens.length,
+  });
+}
+
+// ==========================================
+// EXPO PUSH
+// ==========================================
+
+async function sendExpoPush(
+  collection,
+  recipient,
+  notification
+) {
+  if (recipient.expoPushEnabled !== true) {
+    return {
+      sent: 0,
+      failed: 0,
+      expired: 0,
+    };
+  }
+
+  const entries = Array.isArray(recipient.expoPushTokens)
+    ? recipient.expoPushTokens
+    : [];
+
+  const tokens = [
+    ...new Set(
+      entries
+        .map(getExpoToken)
+        .filter(isValidExpoToken)
+    ),
+  ];
+
+  if (!tokens.length) {
+    return {
+      sent: 0,
+      failed: 0,
+      expired: 0,
+    };
+  }
+
+  let sent = 0;
+  let failed = 0;
+  let expired = 0;
+
+  for (let i = 0; i < tokens.length; i += BATCH_SIZE) {
+    const batch = tokens.slice(i, i + BATCH_SIZE);
+
+    const payload = batch.map((token) => ({
+      to: token,
+      sound: "default",
+      title: notification.title,
+      body: notification.body,
+      priority: "high",
+      channelId: "default",
+      data: {
+        url: notification.url,
+        notificationId: notification.notificationId,
+      },
+    }));
+
     try {
-      setLoading(true);
-      setError("");
-
-      const response = await fetch("/api/admin/reports", {
+      const response = await fetch(EXPO_PUSH_URL, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Accept-Encoding": "gzip, deflate",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
         cache: "no-store",
       });
 
-      const result = await response.json();
+      let result = null;
 
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || "Unable to load reports");
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
       }
 
-      setData({
-        ...EMPTY_DATA,
-        ...result,
-        overview: {
-          ...EMPTY_DATA.overview,
-          ...(result.overview || {}),
-        },
+      
+
+      if (!response.ok || !Array.isArray(result?.data)) {
+        console.error("Expo Push HTTP error:", {
+          status: response.status,
+          errors: result?.errors || null,
+          message: result?.message || null,
+        });
+
+        failed += batch.length;
+        continue;
+      }
+
+      const tickets = result.data;
+      const invalidTokens = [];
+
+      for (let index = 0; index < batch.length; index++) {
+        const ticket = tickets[index];
+
+        if (ticket?.status === "ok") {
+          sent++;
+
+          
+
+          continue;
+        }
+
+        if (
+          ticket?.details?.error === "DeviceNotRegistered"
+        ) {
+          expired++;
+          invalidTokens.push(batch[index]);
+
+          console.error("Expo device not registered:", {
+            ticketIndex: index,
+          });
+
+          continue;
+        }
+
+        failed++;
+
+        console.error("Expo ticket error:", {
+          status: ticket?.status || "missing",
+          message: ticket?.message || null,
+          error: ticket?.details?.error || null,
+        });
+      }
+
+      if (invalidTokens.length) {
+        await removeExpiredExpoTokens(
+          collection,
+          recipient,
+          invalidTokens
+        );
+      }
+    } catch (error) {
+      console.error("Expo Push request error:", {
+        message: error.message,
+        name: error.name,
       });
 
-      setGeneratedAt(result.generatedAt || null);
-    } catch (err) {
-      setError(err.message || "Something went wrong");
-    } finally {
-      setLoading(false);
+      failed += batch.length;
     }
-  }, []);
+  }
 
-  useEffect(() => {
-    fetchReports();
-  }, [fetchReports]);
-
-  const overview = data.overview;
-  const monthly = data.monthlyBookings || [];
-
-  const maxMonthlyBookings = Math.max(
-    1,
-    ...monthly.map((item) => item.bookings || 0)
-  );
-
-  const bookingStatusColors = {
-    confirmed: "bg-blue-500",
-    waiting: "bg-amber-500",
-    "in-progress": "bg-violet-500",
-    serving: "bg-indigo-500",
-    completed: "bg-green-500",
-    cancelled: "bg-red-500",
-    skipped: "bg-orange-500",
-    refunded: "bg-pink-500",
-    failed: "bg-red-700",
-    rejected: "bg-gray-500",
-    other: "bg-gray-400",
+  return {
+    sent,
+    failed,
+    expired,
   };
+}
 
-  const paymentStatusColors = {
-    paid: "bg-green-500",
-    pending: "bg-amber-500",
-    failed: "bg-red-500",
-    refunded: "bg-pink-500",
-    other: "bg-gray-400",
+// ==========================================
+// SEND TO ONE ACCOUNT
+// USE ONLY THE LATEST PUSH METHOD
+// ==========================================
+
+async function sendToAccount(
+  collection,
+  recipient,
+  notification
+) {
+  const selectedMethod = getLatestPushMethod(recipient);
+
+  console.log("Admin notification transport selection:", {
+    accountId: recipient._id.toString(),
+    ...getPushDebugInfo(recipient),
+  });
+
+  if (!selectedMethod) {
+    return {
+      sent: 0,
+      failed: 0,
+      expired: 0,
+      withoutSubscription: 1,
+      selectedMethod: null,
+    };
+  }
+
+  // ======================================
+  // WEB PUSH SELECTED
+  // ======================================
+
+  if (selectedMethod === "web") {
+    if (!isValidSubscription(recipient.webPushSubscription)) {
+      return {
+        sent: 0,
+        failed: 0,
+        expired: 0,
+        withoutSubscription: 1,
+        selectedMethod,
+      };
+    }
+
+    const result = await sendWebPush(
+      collection,
+      recipient,
+      notification
+    );
+
+    return {
+      sent: result.status === "sent" ? 1 : 0,
+      failed: result.status === "failed" ? 1 : 0,
+      expired: result.status === "expired" ? 1 : 0,
+      withoutSubscription:
+        result.status === "missing" ||
+        result.status === "skipped"
+          ? 1
+          : 0,
+      selectedMethod,
+    };
+  }
+
+  // ======================================
+  // EXPO PUSH SELECTED
+  // ======================================
+
+  if (selectedMethod === "expo") {
+    const entries = Array.isArray(recipient.expoPushTokens)
+      ? recipient.expoPushTokens
+      : [];
+
+    const hasValidToken = entries.some((item) =>
+      isValidExpoToken(getExpoToken(item))
+    );
+
+    if (!hasValidToken) {
+      return {
+        sent: 0,
+        failed: 0,
+        expired: 0,
+        withoutSubscription: 1,
+        selectedMethod,
+      };
+    }
+
+    const result = await sendExpoPush(
+      collection,
+      recipient,
+      notification
+    );
+
+    return {
+      ...result,
+      withoutSubscription: 0,
+      selectedMethod,
+    };
+  }
+
+  return {
+    sent: 0,
+    failed: 0,
+    expired: 0,
+    withoutSubscription: 1,
+    selectedMethod: null,
   };
+}
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-violet-100 p-3 text-violet-700">
-            <BarChart3 size={23} />
-          </div>
+// ==========================================
+// GET: NOTIFICATION HISTORY
+// ==========================================
 
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-gray-900">
-              Analytics & Reports
-            </h1>
-            <p className="mt-1 text-sm text-gray-500">
-              Monitor Zeriy platform performance.
-            </p>
-          </div>
-        </div>
+export async function GET(request) {
+  try {
+    const session = await authenticateAdmin();
 
-        <button
-          type="button"
-          onClick={fetchReports}
-          disabled={loading}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:opacity-60"
-        >
-          <RefreshCw
-            size={16}
-            className={loading ? "animate-spin" : ""}
-          />
-          Refresh reports
-        </button>
-      </div>
+    if (!session) {
+      return json(
+        {
+          success: false,
+          message: "Unauthorized",
+        },
+        401
+      );
+    }
 
-      {generatedAt && (
-        <p className="text-xs text-gray-400">
-          Last generated: {new Date(generatedAt).toLocaleString("en-IN")}
-        </p>
-      )}
+    const { searchParams } = new URL(request.url);
 
-      {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-          <AlertCircle size={18} />
-          {error}
-        </div>
-      )}
+    const page = Math.max(
+      1,
+      Number.parseInt(
+        searchParams.get("page") || "1",
+        10
+      ) || 1
+    );
 
-      {loading ? (
-        <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-2xl border border-gray-200 bg-white text-gray-500">
-          <RefreshCw size={26} className="animate-spin text-violet-600" />
-          <p className="text-sm">Generating analytics...</p>
-        </div>
-      ) : !error ? (
-        <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <MetricCard
-              title="Total Users"
-              value={formatNumber(overview.totalUsers)}
-              description="Registered user accounts"
-              icon={Users}
-            />
+    const limit = Math.min(
+      50,
+      Math.max(
+        1,
+        Number.parseInt(
+          searchParams.get("limit") || String(PAGE_SIZE),
+          10
+        ) || PAGE_SIZE
+      )
+    );
 
-            <MetricCard
-              title="Total Owners"
-              value={formatNumber(overview.totalOwners)}
-              description="Registered business owners"
-              icon={Store}
-              iconClass="bg-blue-50 text-blue-600"
-            />
+    const client = await clientPromise;
+    const db = client.db(DB_NAME);
+    const history = db.collection(HISTORY_COLLECTION);
 
-            <MetricCard
-              title="Total Businesses"
-              value={formatNumber(overview.totalBusinesses)}
-              description="Across all business categories"
-              icon={Activity}
-              iconClass="bg-indigo-50 text-indigo-600"
-            />
+    const filter = { type: "history" };
 
-            <MetricCard
-              title="Total Bookings"
-              value={formatNumber(overview.totalBookings)}
-              description="Bookings found in business records"
-              icon={CalendarCheck}
-              iconClass="bg-amber-50 text-amber-600"
-            />
+    const total = await history.countDocuments(filter);
 
-            <MetricCard
-              title="Completed Bookings"
-              value={formatNumber(overview.completedBookings)}
-              description={`${overview.completionRate}% completion rate`}
-              icon={CheckCircle2}
-              iconClass="bg-green-50 text-green-600"
-            />
+    const notifications = await history
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .toArray();
 
-            <MetricCard
-              title="Cancelled Bookings"
-              value={formatNumber(overview.cancelledBookings)}
-              description={`${overview.cancellationRate}% cancellation rate`}
-              icon={XCircle}
-              iconClass="bg-red-50 text-red-600"
-            />
+    return json({
+      success: true,
+      notifications: notifications.map((item) => ({
+        ...item,
+        _id: item._id.toString(),
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(
+          1,
+          Math.ceil(total / limit)
+        ),
+      },
+    });
+  } catch (error) {
+    console.error(
+      "Admin notification history error:",
+      error
+    );
 
-            <MetricCard
-              title="Refunded Bookings"
-              value={formatNumber(overview.refundedBookings)}
-              description="Bookings marked refunded"
-              icon={RotateCcw}
-              iconClass="bg-pink-50 text-pink-600"
-            />
+    return json(
+      {
+        success: false,
+        message: "Unable to load notification history",
+      },
+      500
+    );
+  }
+}
 
-            <MetricCard
-              title="Successful Payments"
-              value={formatNumber(overview.successfulPayments)}
-              description="Payments marked successful"
-              icon={IndianRupee}
-              iconClass="bg-emerald-50 text-emerald-600"
-            />
-          </div>
+// ==========================================
+// POST: SEND NOTIFICATIONS
+// ==========================================
 
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-            <Panel
-              title="Monthly Booking Trends"
-              description="Bookings and completed bookings over the last six months"
-              icon={TrendingUp}
-            >
-              {monthly.length === 0 ? (
-                <p className="py-8 text-center text-sm text-gray-400">
-                  No monthly booking data available.
-                </p>
-              ) : (
-                <div className="space-y-5">
-                  <div className="flex h-48 items-end justify-around gap-3 border-b border-gray-100 pb-2">
-                    {monthly.map((item) => {
-                      const height = Math.max(
-                        item.bookings > 0 ? 5 : 0,
-                        (item.bookings / maxMonthlyBookings) * 100
-                      );
+export async function POST(request) {
+  try {
+    const session = await authenticateAdmin();
 
-                      const completedHeight =
-                        item.bookings > 0
-                          ? (item.completed / maxMonthlyBookings) * 100
-                          : 0;
+    if (!session) {
+      return json(
+        {
+          success: false,
+          message: "Unauthorized",
+        },
+        401
+      );
+    }
 
-                      return (
-                        <div
-                          key={item.key}
-                          className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-2"
-                        >
-                          <div className="flex h-full w-full items-end justify-center gap-1">
-                            <div
-                              className="relative w-5 max-w-[35%] overflow-hidden rounded-t-md bg-violet-100"
-                              style={{ height: `${height}%` }}
-                              title={`${item.bookings} bookings`}
-                            >
-                              <div
-                                className="absolute bottom-0 w-full rounded-t-md bg-violet-500"
-                                style={{
-                                  height: `${Math.min(
-                                    100,
-                                    item.bookings
-                                      ? (item.completed / item.bookings) * 100
-                                      : 0
-                                  )}%`,
-                                }}
-                              />
-                            </div>
+    const requestBody = await request.json();
 
-                            <div
-                              className="w-5 max-w-[35%] rounded-t-md bg-green-500"
-                              style={{
-                                height: `${completedHeight}%`,
-                              }}
-                              title={`${item.completed} completed`}
-                            />
-                          </div>
+    const title =
+      typeof requestBody.title === "string"
+        ? requestBody.title.trim()
+        : "";
 
-                          <span className="text-center text-[10px] text-gray-500">
-                            {item.label}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
+    const message =
+      typeof requestBody.body === "string"
+        ? requestBody.body.trim()
+        : "";
 
-                  <div className="flex flex-wrap items-center gap-5 text-xs text-gray-500">
-                    <span className="flex items-center gap-2">
-                      <span className="h-2.5 w-2.5 rounded-sm bg-violet-500" />
-                      Total bookings
-                    </span>
-                    <span className="flex items-center gap-2">
-                      <span className="h-2.5 w-2.5 rounded-sm bg-green-500" />
-                      Completed bookings
-                    </span>
-                  </div>
-                </div>
-              )}
-            </Panel>
+    const target =
+      typeof requestBody.target === "string"
+        ? requestBody.target.trim().toLowerCase()
+        : "";
 
-            <Panel
-              title="Businesses by Category"
-              description="Registered businesses across Zeriy"
-              icon={Store}
-            >
-              <div className="space-y-5">
-                {(data.businessesByCategory || []).map((item) => (
-                  <ProgressRow
-                    key={item.category}
-                    label={item.label}
-                    value={item.count}
-                    total={overview.totalBusinesses}
-                  />
-                ))}
+    const accountType =
+      typeof requestBody.accountType === "string"
+        ? requestBody.accountType.trim().toLowerCase()
+        : "";
 
-                {data.businessesByCategory?.length === 0 && (
-                  <p className="py-8 text-center text-sm text-gray-400">
-                    No business data available.
-                  </p>
-                )}
-              </div>
-            </Panel>
+    const email =
+      typeof requestBody.email === "string"
+        ? requestBody.email.trim().toLowerCase()
+        : "";
 
-            <Panel
-              title="Booking Status"
-              description="Current status distribution of recorded bookings"
-              icon={CalendarCheck}
-            >
-              <div className="space-y-5">
-                {Object.entries(data.bookingStatuses || {})
-                  .filter(([, value]) => value > 0)
-                  .map(([label, value]) => (
-                    <ProgressRow
-                      key={label}
-                      label={label.replaceAll("-", " ")}
-                      value={value}
-                      total={overview.totalBookings}
-                      color={bookingStatusColors[label] || "bg-gray-400"}
-                    />
-                  ))}
+    if (
+      !title ||
+      title.length > 80 ||
+      !message ||
+      message.length > 240
+    ) {
+      return json(
+        {
+          success: false,
+          message: "Invalid notification title or message.",
+        },
+        400
+      );
+    }
 
-                {overview.totalBookings === 0 && (
-                  <p className="py-8 text-center text-sm text-gray-400">
-                    No booking records available.
-                  </p>
-                )}
-              </div>
-            </Panel>
+    const isIndividual = target === "individual";
 
-            <Panel
-              title="Payment Status"
-              description="Payment status distribution"
-              icon={IndianRupee}
-            >
-              <div className="space-y-5">
-                {Object.entries(data.paymentStatuses || {})
-                  .filter(([, value]) => value > 0)
-                  .map(([label, value]) => (
-                    <ProgressRow
-                      key={label}
-                      label={label}
-                      value={value}
-                      total={Object.values(data.paymentStatuses || {}).reduce(
-                        (sum, count) => sum + count,
-                        0
-                      )}
-                      color={paymentStatusColors[label] || "bg-gray-400"}
-                    />
-                  ))}
+    if (
+      !isIndividual &&
+      !Object.hasOwn(AUDIENCES, target)
+    ) {
+      return json(
+        {
+          success: false,
+          message: "Invalid notification audience.",
+        },
+        400
+      );
+    }
 
-                {Object.values(data.paymentStatuses || {}).every(
-                  (value) => value === 0
-                ) && (
-                  <p className="py-8 text-center text-sm text-gray-400">
-                    No payment records available.
-                  </p>
-                )}
-              </div>
-            </Panel>
-          </div>
+    if (
+      isIndividual &&
+      !Object.hasOwn(ACCOUNT_TYPES, accountType)
+    ) {
+      return json(
+        {
+          success: false,
+          message: "Please select a valid account type.",
+        },
+        400
+      );
+    }
 
-          <Panel
-            title="Booking Category Breakdown"
-            description="Number of bookings for each business type"
-            icon={BarChart3}
-          >
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              {(data.bookingsByCategory || []).map((item) => (
-                <div
-                  key={item.category}
-                  className="rounded-xl border border-gray-100 bg-gray-50 p-4"
-                >
-                  <p className="text-sm text-gray-500">{item.label}</p>
-                  <p className="mt-2 text-2xl font-bold text-gray-900">
-                    {formatNumber(item.count)}
-                  </p>
-                  <p className="mt-1 text-xs text-gray-400">Bookings</p>
-                </div>
-              ))}
-            </div>
-          </Panel>
+    if (
+      isIndividual &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      return json(
+        {
+          success: false,
+          message: "Please enter a valid registered email address.",
+        },
+        400
+      );
+    }
 
-          <Panel
-            title="Payment Overview"
-            description="Successful payment amounts recorded in booking data"
-            icon={IndianRupee}
-          >
-            <div className="rounded-xl bg-violet-50 p-5">
-              <p className="text-sm font-medium text-violet-700">
-                Recorded successful payment amount
-              </p>
-              <p className="mt-2 break-words text-3xl font-bold text-violet-950">
-                {formatMoney(overview.totalPaymentAmount)}
-              </p>
-              <p className="mt-2 text-xs leading-5 text-violet-700">
-                This total uses the stored payment amount without assuming
-                whether it is in rupees or paise. Verify your database
-                convention before using it as a financial report.
-              </p>
-            </div>
-          </Panel>
-        </>
-      ) : null}
-    </div>
-  );
+    const client = await clientPromise;
+    const db = client.db(DB_NAME);
+    const history = db.collection(HISTORY_COLLECTION);
+
+    const notificationId = new ObjectId().toString();
+
+    const notification = {
+      notificationId,
+      title,
+      body: message,
+      url: "/",
+    };
+
+    const result = getEmptyResult();
+    const audienceResults = [];
+
+    const transportResults = {
+      web: 0,
+      expo: 0,
+      none: 0,
+    };
+
+    // ======================================
+    // INDIVIDUAL ACCOUNT
+    // ======================================
+
+    if (isIndividual) {
+      const matched = await findIndividualAccount(
+        db,
+        email,
+        accountType
+      );
+
+      if (!matched) {
+        const selectedLabel =
+          accountType.charAt(0).toUpperCase() +
+          accountType.slice(1);
+
+        return json(
+          {
+            success: false,
+            message: `No ${selectedLabel} account found with this email address.`,
+          },
+          404
+        );
+      }
+
+      const collection = db.collection(
+        matched.collectionName
+      );
+
+      result.totalAccounts = 1;
+
+      const delivery = await sendToAccount(
+        collection,
+        matched.account,
+        notification
+      );
+
+      result.sent += delivery.sent;
+      result.failed += delivery.failed;
+      result.expired += delivery.expired;
+      result.withoutSubscription +=
+        delivery.withoutSubscription;
+
+      if (delivery.selectedMethod === "web") {
+        transportResults.web++;
+      } else if (delivery.selectedMethod === "expo") {
+        transportResults.expo++;
+      } else {
+        transportResults.none++;
+      }
+
+      audienceResults.push({
+        collection: matched.collectionName,
+        role: matched.role,
+        accounts: 1,
+      });
+    } else {
+      // ======================================
+      // GROUP / EVERYONE BROADCAST
+      // ======================================
+
+      const selectedGroups = AUDIENCES[target];
+
+      for (const group of selectedGroups) {
+        const collection = db.collection(group.collection);
+        const cursor = collection.find({});
+
+        let collectionAccounts = 0;
+
+        for await (const recipient of cursor) {
+          if (
+            !isMatchingRole(
+              group.collection,
+              recipient,
+              group.role
+            )
+          ) {
+            continue;
+          }
+
+          collectionAccounts++;
+          result.totalAccounts++;
+
+          const delivery = await sendToAccount(
+            collection,
+            recipient,
+            notification
+          );
+
+          result.sent += delivery.sent;
+          result.failed += delivery.failed;
+          result.expired += delivery.expired;
+          result.withoutSubscription +=
+            delivery.withoutSubscription;
+
+          if (delivery.selectedMethod === "web") {
+            transportResults.web++;
+          } else if (delivery.selectedMethod === "expo") {
+            transportResults.expo++;
+          } else {
+            transportResults.none++;
+          }
+        }
+
+        audienceResults.push({
+          collection: group.collection,
+          role: group.role,
+          accounts: collectionAccounts,
+        });
+      }
+    }
+
+    // ======================================
+    // SAVE HISTORY
+    // ======================================
+
+    const historyRecord = {
+      type: "history",
+      notificationId,
+      title,
+      body: message,
+      target,
+      accountType: isIndividual ? accountType : null,
+      recipientEmail: isIndividual ? email : null,
+
+      sent: result.sent,
+      failed: result.failed,
+      expired: result.expired,
+      withoutSubscription: result.withoutSubscription,
+      totalAccounts: result.totalAccounts,
+
+      transportResults,
+      audienceResults,
+
+      sentBy: String(
+        session.user?.id ||
+          session.user?._id ||
+          session.id ||
+          "admin"
+      ),
+
+      createdAt: new Date(),
+    };
+
+    await history.insertOne(historyRecord);
+
+    // ======================================
+    // FINAL RESPONSE
+    // ======================================
+
+    return json({
+      success: true,
+      notificationId,
+      message: "Done.",
+      result,
+      transportResults,
+    });
+  } catch (error) {
+    console.error("Admin send notification error:", {
+      message: error.message,
+      name: error.name,
+    });
+
+    return json(
+      {
+        success: false,
+        message: "Unable to send notifications",
+        error:
+          process.env.NODE_ENV === "development"
+            ? error.message
+            : undefined,
+      },
+      500
+    );
+  }
 }

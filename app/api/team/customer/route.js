@@ -1,4 +1,4 @@
-
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { ObjectId } from "mongodb";
@@ -8,7 +8,23 @@ import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 const TIME_ZONE = "Asia/Kolkata";
 const VALID_ROLES = ["doctor", "staff"];
 
- 
+const CATEGORY_COLLECTION_MAP = {
+  clinic: "clinics",
+  clinics: "clinics",
+  saloon: "saloons",
+  salon: "saloons",
+  saloons: "saloons",
+  parlour: "parlour",
+  "beauty parlour": "parlour",
+  parlor: "parlour",
+  diagnostic: "diagnostic",
+  diagnostics: "diagnostic",
+};
+
+function getBusinessCollectionName(category) {
+  const key = String(category || "clinic").toLowerCase();
+  return CATEGORY_COLLECTION_MAP[key] || "clinics";
+}
 
 function json(data, status = 200) {
   return NextResponse.json(data, {
@@ -30,31 +46,21 @@ function validId(value) {
 
 function idVariants(value) {
   if (value == null || value === "") return [];
-
-  const stringId = String(value).trim();
+  const stringId = String(value);
   if (!stringId) return [];
-
   const variants = [stringId];
-
   if (validId(stringId)) {
     variants.push(new ObjectId(stringId));
   }
-
   return variants;
 }
 
 function dateKey(value) {
   if (!value) return "";
-
-  if (
-    typeof value === "string" &&
-    /^\d{4}-\d{2}-\d{2}$/.test(value)
-  ) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return value;
   }
-
   const parsed = value instanceof Date ? value : new Date(value);
-
   if (Number.isNaN(parsed.getTime())) return "";
 
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -64,58 +70,35 @@ function dateKey(value) {
     day: "2-digit",
   }).formatToParts(parsed);
 
-  const values = Object.fromEntries(
-    parts.map(({ type, value }) => [type, value])
-  );
-
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
   return `${values.year}-${values.month}-${values.day}`;
 }
 
 function normalizeSlot(slot) {
   if (!slot) return "";
-
-  if (typeof slot === "string") return slot.trim();
+  if (typeof slot === "string") return slot;
 
   if (typeof slot === "object") {
-    const open = String(
-      slot.open || slot.start || slot.from || ""
-    ).trim();
+    const open = String(slot.open || slot.start || slot.from || "");
+    const close = String(slot.close || slot.end || slot.to || "");
 
-    const close = String(
-      slot.close || slot.end || slot.to || ""
-    ).trim();
-
-    if (slot.value) return String(slot.value).trim();
-
+    if (slot.value) return String(slot.value);
     if (open && close) return `${open}-${close}`;
-
     return open || close || slot.label || "";
   }
 
-  return String(slot).trim();
+  return String(slot);
 }
 
-// Fetch Web Push status from the users collection.
 async function fetchWebPush(db, booking) {
   try {
-    if (
-      !booking?.userId ||
-      !ObjectId.isValid(String(booking.userId))
-    ) {
+    if (!booking?.userId || !ObjectId.isValid(String(booking.userId))) {
       return false;
     }
-
     const user = await db.collection("users").findOne(
-      {
-        _id: new ObjectId(String(booking.userId)),
-      },
-      {
-        projection: {
-          webPushEnabled: 1,
-        },
-      }
+      { _id: new ObjectId(String(booking.userId)) },
+      { projection: { webPushEnabled: 1 } }
     );
-
     return Boolean(user?.webPushEnabled);
   } catch (error) {
     console.error("Fetch Web Push status error:", error);
@@ -125,215 +108,153 @@ async function fetchWebPush(db, booking) {
 
 async function fetchExpoPush(db, booking) {
   try {
-    if (
-      !booking?.userId ||
-      !ObjectId.isValid(String(booking.userId))
-    ) {
+    if (!booking?.userId || !ObjectId.isValid(String(booking.userId))) {
       return false;
     }
-
     const user = await db.collection("users").findOne(
-      {
-        _id: new ObjectId(String(booking.userId)),
-      },
-      {
-        projection: {
-          expoPushEnabled: 1,
-        },
-      }
+      { _id: new ObjectId(String(booking.userId)) },
+      { projection: { expoPushEnabled: 1 } }
     );
-
     return Boolean(user?.expoPushEnabled);
   } catch (error) {
-    console.error("Fetch expo Push status error:", error);
+    console.error("Fetch Expo Push status error:", error);
     return false;
   }
 }
 
-// Normalize booking response.
-// IMPORTANT: This function is async because it fetches expo Push status.
 async function normalizeBooking(db, booking) {
-  const patient = booking.patient || booking.customer || {};
+  const customerObj = booking.customer || booking.patient || {};
+  const slotObject = booking.slot && typeof booking.slot === "object" ? booking.slot : {};
+  const slotLabel = normalizeSlot(booking.slotTime || booking.slot);
 
-  const slotObject =
-    booking.slot && typeof booking.slot === "object"
-      ? booking.slot
-      : {};
+  const [webPushEnabled, expoPushEnabled] = await Promise.all([
+    fetchWebPush(db, booking),
+    fetchExpoPush(db, booking),
+  ]);
 
-  const slotLabel = normalizeSlot(
-    booking.slotTime || booking.slot
-  );
+  const isEmergency =
+    booking.isEmergency === true ||
+    String(booking.priority || "").toLowerCase().includes("emergency");
 
-  const webPushEnabled = await fetchWebPush(db, booking);
-const expoPushEnabled = await fetchExpoPush(db, booking);
+  const createdByRole =
+    booking.createdBy?.role ||
+    booking.createdByRole ||
+    booking.bookingSource ||
+    "customer";
 
   return {
     id: String(booking._id),
     _id: String(booking._id),
 
     bookingReference: booking.bookingReference || "",
-
-    userId: booking.userId || "",
-
-    // Web Push status comes from users collection.
-    webPushEnabled: Boolean(webPushEnabled),
-    expoPushEnabled: Boolean(expoPushEnabled),
-
     token:
       booking.token ||
       booking.tokenNumber ||
       (booking.sequence != null
         ? `A${String(booking.sequence).padStart(3, "0")}`
         : "—"),
-
     sequence: booking.sequence ?? null,
 
-    name:
-      patient.name ||
-      booking.patientName ||
-      booking.customerName ||
-      booking.name ||
-      "Customer",
+    userId: booking.userId ? String(booking.userId) : "",
+    userName: booking.userName || "",
+    userEmail: booking.userEmail || "",
 
-    phone:
-      patient.phone ||
-      booking.patientPhone ||
-      booking.phone ||
-      booking.customerPhone ||
-      "",
+    createdBy: booking.createdBy || null,
+    createdByRole,
+    isDoctorCreated: createdByRole === "doctor" || Boolean(booking.isDoctorCreated),
+    bookingSource: createdByRole,
+    bookingType: booking.bookingType || "appointment",
 
-    email: patient.email || booking.userEmail || "",
+    ownerId: booking.ownerId ? String(booking.ownerId) : "",
+    ownerName: booking.ownerName || "",
+    ownerEmail: booking.ownerEmail || "",
+    ownerPhone: booking.ownerPhone || "",
 
-    age: patient.age ?? booking.age ?? "",
+    businessId: booking.businessId ? String(booking.businessId) : "",
+    businessName: booking.businessName || "",
+    address: booking.address || "",
+    city: booking.city || "",
+    pincode: booking.pincode || "",
+    category: booking.category || "clinic",
+    collection: booking.collection || "clinics",
 
-    gender: patient.gender || booking.gender || "",
-
-    type: patient.type || booking.patientType || "",
-
-    status: String(
-      booking.status || "waiting"
-    ).toLowerCase(),
-
-    paymentStatus: String(
-      booking.paymentStatus || "unpaid"
-    ).toLowerCase(),
-
-    paymentId: booking.paymentId || null,
-
-    amount: booking.amount ?? null,
-
-    currency: booking.currency || "INR",
-
-    expectedTurnAt:
-      booking.expectedTurnAt ||
-      booking.expectedTurn ||
-      booking.checkupTime ||
-      null,
-
-    // Preserve original booking creation time.
-    createdAt:
-      booking.createdAt ||
-      booking.bookingDate ||
-      null,
-
-    updatedAt: booking.updatedAt || null,
-
-    date: dateKey(
-      booking.date ||
-      booking.bookingDate ||
-      booking.createdAt ||
-      booking.expectedTurnAt
-    ),
-
-    slot: slotLabel,
-
-    slotValue: slotLabel,
-
-    slotOpen: slotObject.open || "",
-
-    slotClose: slotObject.close || "",
-
-    checkupStartTime:
-      slotObject.checkupStartTime || "",
-
-    duration: booking.duration ?? null,
-
-    serviceName:
-      booking.serviceName || "Consultation",
-
-    priority: String(
-      booking.priority ||
-      booking.bookingPriority ||
-      booking.urgency ||
-      "normal"
-    ).toLowerCase(),
-
-    isEmergency:
-      booking.isEmergency === true ||
-      String(booking.priority || "")
-        .toLowerCase()
-        .includes("emergency"),
-
-    isElderly:
-      booking.isElderly === true ||
-      String(booking.priority || "")
-        .toLowerCase()
-        .includes("elderly"),
-
-    clinicId: booking.clinicId
-      ? String(booking.clinicId)
-      : "",
-
+    clinicId: booking.clinicId ? String(booking.clinicId) : "",
     clinicName: booking.clinicName || "",
 
-    address: booking.address || "",
-
-    // Preserve arrival time.
-    arrivalTime: booking.arrivalTime || "",
-
-    doctorId: booking.doctorId
-      ? String(booking.doctorId)
-      : "",
-
+    doctorId: booking.doctorId ? String(booking.doctorId) : "",
     doctorName: booking.doctorName || "",
-
-    staffId: booking.staffId
-      ? String(booking.staffId)
-      : "",
-
+    providerId: booking.providerId ? String(booking.providerId) : "",
+    providerName: booking.providerName || "",
+    staffId: booking.staffId ? String(booking.staffId) : "",
     staffName: booking.staffName || "",
+
+    serviceName: booking.serviceName || "General Consultation",
+    duration: booking.duration ?? null,
+
+    date: dateKey(
+      booking.date || booking.bookingDate || booking.createdAt || booking.expectedTurnAt
+    ),
+    time: booking.time || slotObject.checkupStartTime || slotObject.open || "",
+    slot: slotLabel,
+    slotValue: slotLabel,
+    slotOpen: slotObject.open || "",
+    slotClose: slotObject.close || "",
+    checkupStartTime: slotObject.checkupStartTime || "",
+
+    name:
+      customerObj.name ||
+      booking.customerName ||
+      booking.patientName ||
+      booking.name ||
+      "Customer",
+    phone:
+      customerObj.phone ||
+      booking.customerPhone ||
+      booking.patientPhone ||
+      booking.phone ||
+      "",
+    email: customerObj.email || booking.userEmail || "",
+    age: customerObj.age ?? booking.customerAge ?? booking.age ?? "",
+    gender: customerObj.gender || booking.customerGender || booking.gender || "",
+    bookingFor: customerObj.bookingFor || booking.bookingFor || "other",
+
+    priority: isEmergency ? "emergency" : "normal",
+    isEmergency,
+    arrivalTime: booking.arrivalTime ?? null,
+
+    status: String(booking.status || "waiting").toLowerCase(),
+    paymentStatus: String(booking.paymentStatus || "unpaid").toLowerCase(),
+    razorpayOrderId: booking.razorpayOrderId || null,
+    paymentId: booking.paymentId || null,
+    amount: booking.amount ?? null,
+    currency: booking.currency || "INR",
+
+    webPushEnabled: Boolean(webPushEnabled),
+    expoPushEnabled: Boolean(expoPushEnabled),
+
+    expectedTurnAt:
+      booking.expectedTurnAt || booking.expectedTurn || booking.checkupTime || null,
+    createdAt: booking.createdAt || booking.bookingDate || null,
+    updatedAt: booking.updatedAt || null,
   };
 }
 
 function buildBookingQuery(userId, role) {
   const variants = idVariants(userId);
-
   if (!variants.length) return null;
 
-  const assignmentField =
-    role === "doctor" ? "doctorId" : "staffId";
-
+  const assignmentField = role === "doctor" ? "doctorId" : "staffId";
   return {
-    $or: variants.map((id) => ({
-      [assignmentField]: id,
-    })),
+    $or: variants.map((id) => ({ [assignmentField]: id })),
   };
 }
 
 function isValidDate(date) {
-  if (
-    typeof date !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(date)
-  ) {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return false;
   }
-
   const [year, month, day] = date.split("-").map(Number);
-
-  const parsed = new Date(
-    Date.UTC(year, month - 1, day)
-  );
-
+  const parsed = new Date(Date.UTC(year, month - 1, day));
   return (
     parsed.getUTCFullYear() === year &&
     parsed.getUTCMonth() === month - 1 &&
@@ -342,10 +263,7 @@ function isValidDate(date) {
 }
 
 function bookingDateQuery(date) {
-  const start = new Date(
-    `${date}T00:00:00.000+05:30`
-  );
-
+  const start = new Date(`${date}T00:00:00.000+05:30`);
   const end = new Date(start);
   end.setUTCDate(end.getUTCDate() + 1);
 
@@ -353,18 +271,8 @@ function bookingDateQuery(date) {
     $or: [
       { date },
       { bookingDate: date },
-      {
-        createdAt: {
-          $gte: start,
-          $lt: end,
-        },
-      },
-      {
-        bookingDate: {
-          $gte: start,
-          $lt: end,
-        },
-      },
+      { createdAt: { $gte: start, $lt: end } },
+      { bookingDate: { $gte: start, $lt: end } },
     ],
   };
 }
@@ -373,19 +281,12 @@ async function getAuthorizedContext() {
   const session = await getServerSession(authOptions);
 
   if (!session?.user?.id) {
-    return {
-      response: json({ error: "Unauthorized" }, 401),
-    };
+    return { response: json({ error: "Unauthorized" }, 401) };
   }
 
-  const role = String(
-    session.user.role || ""
-  ).trim().toLowerCase();
-
+  const role = String(session.user.role || "").toLowerCase();
   if (!VALID_ROLES.includes(role)) {
-    return {
-      response: json({ error: "Forbidden" }, 403),
-    };
+    return { response: json({ error: "Forbidden" }, 403) };
   }
 
   const client = await clientPromise;
@@ -394,7 +295,7 @@ async function getAuthorizedContext() {
   return {
     session,
     role,
-    userId: String(session.user.id).trim(),
+    userId: String(session.user.id),
     client,
     db,
   };
@@ -407,240 +308,216 @@ async function getAuthorizedContext() {
 export async function GET(request) {
   try {
     const context = await getAuthorizedContext();
-
     if (context.response) return context.response;
 
-    const { session, role, userId, db } = context;
-
+    const { session, userId, db } = context;
     const { searchParams } = new URL(request.url);
 
-    const requestedRole = String(
-      searchParams.get("role") || ""
-    ).trim().toLowerCase();
-
-    const date = String(
-      searchParams.get("date") || ""
-    ).trim();
-
-    const requestedSlot = String(
-      searchParams.get("slot") || ""
-    ).trim();
+    const requestedRole = String(searchParams.get("role") || "").toLowerCase();
+    const date = String(searchParams.get("date") || "");
+    const requestedSlot = String(searchParams.get("slot") || "");
 
     if (!VALID_ROLES.includes(requestedRole)) {
-      return json(
-        { error: "Invalid team role" },
-        400
-      );
+      return json({ error: "Invalid team role" }, 400);
     }
 
     if (!isValidDate(date)) {
-      return json(
-        { error: "A valid date is required (YYYY-MM-DD)" },
-        400
-      );
+      return json({ error: "A valid date is required (YYYY-MM-DD)" }, 400);
     }
 
-    if (
-      String(session.user.role || "")
-        .trim()
-        .toLowerCase() !== requestedRole
-    ) {
+    if (String(session.user.role || "").toLowerCase() !== requestedRole) {
       return json({ error: "Forbidden" }, 403);
     }
 
-    const bookingQuery = buildBookingQuery(
-      userId,
-      requestedRole
-    );
-
+    const bookingQuery = buildBookingQuery(userId, requestedRole);
     if (!bookingQuery) {
-      return json(
-        { error: "Invalid team member ID" },
-        400
-      );
+      return json({ error: "Invalid team member ID" }, 400);
     }
 
     const rawBookings = await db
       .collection("bookings")
       .find(bookingQuery)
-      .sort({
-        sequence: 1,
-        createdAt: 1,
-      })
+      .sort({ sequence: 1, createdAt: 1 })
       .toArray();
 
-    const filteredBookings = rawBookings.filter(
-      (booking) => {
-        const bookingDate = dateKey(
-          booking.date ||
-          booking.bookingDate ||
-          booking.createdAt ||
-          booking.expectedTurnAt
-        );
+    const filteredBookings = rawBookings.filter((booking) => {
+      const bookingDate = dateKey(
+        booking.date || booking.bookingDate || booking.createdAt || booking.expectedTurnAt
+      );
+      if (bookingDate !== date) return false;
 
-        if (bookingDate !== date) return false;
-
-        if (requestedSlot) {
-          const slot = normalizeSlot(
-            booking.slotTime || booking.slot
-          );
-
-          if (slot !== requestedSlot) return false;
-        }
-
-        return true;
+      if (requestedSlot) {
+        const slot = normalizeSlot(booking.slotTime || booking.slot);
+        if (slot !== requestedSlot) return false;
       }
+
+      return true;
+    });
+
+    const customers = await Promise.all(
+      filteredBookings.map((booking) => normalizeBooking(db, booking))
     );
 
-    // IMPORTANT: normalizeBooking is async.
-    const customers = await Promise.all(
-      filteredBookings.map((booking) =>
-        normalizeBooking(db, booking)
-      )
-    );
+    const aheadCount = customers.filter(
+      (c) => c.status === "waiting" || c.status === "serving"
+    ).length;
 
     return json({
       customers,
       total: customers.length,
+      aheadCount,
       date,
       slot: requestedSlot,
     });
   } catch (error) {
-    console.error(
-      "GET /api/team/customer:",
-      error
-    );
-
-    return json(
-      { error: "Failed to load slot customers" },
-      500
-    );
+    console.error("GET /api/team/customer:", error);
+    return json({ error: "Failed to load slot customers" }, 500);
   }
 }
 
 // ======================================================
-// POST: Create manual patient booking
+// POST: Create manual booking (Doctor / Staff)
 // ======================================================
 
 export async function POST(request) {
   try {
     const context = await getAuthorizedContext();
-
     if (context.response) return context.response;
 
     const { session, role, userId, db } = context;
 
+    // 1. Validate JSON body
     let body;
-
     try {
       body = await request.json();
     } catch {
-      return json(
-        { error: "Invalid JSON body" },
-        400
-      );
+      return json({ error: "Invalid JSON body" }, 400);
     }
 
-    const patient =
-      body.patient && typeof body.patient === "object"
-        ? body.patient
-        : {};
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ error: "Invalid request data" }, 400);
+    }
 
-    const patientName = String(
-      patient.name ||
-      body.patientName ||
-      body.name ||
-      ""
-    ).trim();
+    const requestedRole = String(body.role || role).toLowerCase();
+    if (!VALID_ROLES.includes(requestedRole) || requestedRole !== role) {
+      return json({ error: "Forbidden: role mismatch" }, 403);
+    }
 
-    const phone = String(
-      body.phone ||
-      body.patientPhone ||
-      patient.phone ||
-      ""
-    ).trim();
+    // 2. Customer / patient details
+    const customerInput =
+      body.customer && typeof body.customer === "object" && !Array.isArray(body.customer)
+        ? body.customer
+        : body.patient && typeof body.patient === "object" && !Array.isArray(body.patient)
+          ? body.patient
+          : {};
+
+    const customerName = String(
+      customerInput.name || body.customerName || body.patientName || body.name || ""
+    );
+
+    const rawPhone = String(
+      customerInput.phone || body.customerPhone || body.phone || body.patientPhone || ""
+    );
 
     const gender = String(
-      patient.gender || body.gender || ""
-    ).trim();
+      customerInput.gender || body.customerGender || body.gender || ""
+    );
 
-    const age =
-      patient.age !== undefined &&
-      patient.age !== null &&
-      patient.age !== ""
-        ? Number(patient.age)
-        : null;
+    const rawAge =
+      customerInput.age !== undefined && customerInput.age !== null && customerInput.age !== ""
+        ? customerInput.age
+        : body.customerAge ?? body.age;
 
-    const patientType = String(
-      patient.type || "walk-in"
-    ).trim();
-
-    const date = String(body.date || "").trim();
-
-    const priority = String(
-      body.priority || "normal"
+    const bookingFor = String(
+      customerInput.bookingFor || body.bookingFor || "other"
     ).toLowerCase();
 
-    const serviceName = String(
-      body.serviceName ||
-      body.service ||
-      "Consultation"
-    ).trim();
+    // Name validation
+    if (!customerName) {
+      return json({ error: "Patient name is required" }, 400);
+    }
+    if (customerName.length < 2 || customerName.length > 100) {
+      return json({ error: "Patient name must contain 2 to 100 characters" }, 400);
+    }
+    if (!/^[\p{L}\p{M}\s.'-]+$/u.test(customerName)) {
+      return json({ error: "Patient name contains invalid characters" }, 400);
+    }
 
-    if (!patientName) {
+    // 3. Indian mobile validation
+    if (!rawPhone) {
+      return json({ error: "Patient mobile number is required" }, 400);
+    }
+    if (!/^[+\d\s()-]+$/.test(rawPhone)) {
+      return json({ error: "Invalid mobile number format" }, 400);
+    }
+
+    let phoneDigits = rawPhone.replace(/[\s()-]/g, "");
+    if (phoneDigits.startsWith("+91")) phoneDigits = phoneDigits.slice(3);
+    else if (phoneDigits.startsWith("0091")) phoneDigits = phoneDigits.slice(4);
+    else if (phoneDigits.startsWith("91") && phoneDigits.length === 12) phoneDigits = phoneDigits.slice(2);
+    else if (phoneDigits.startsWith("0") && phoneDigits.length === 11) phoneDigits = phoneDigits.slice(1);
+
+    if (!/^[6-9]\d{9}$/.test(phoneDigits)) {
       return json(
-        { error: "Patient name is required" },
+        { error: "Enter a valid 10-digit Indian mobile number starting with 6, 7, 8 or 9" },
         400
       );
     }
+    const customerPhone = phoneDigits;
 
-    if (!isValidDate(date)) {
-      return json(
-        { error: "A valid date is required (YYYY-MM-DD)" },
-        400
-      );
+    // 4. Age validation
+    if (rawAge === undefined || rawAge === null || String(rawAge) === "") {
+      return json({ error: "Patient age is required" }, 400);
+    }
+    const customerAge = Number(rawAge);
+    if (!Number.isInteger(customerAge) || customerAge < 0 || customerAge > 130) {
+      return json({ error: "Patient age must be a whole number between 0 and 130" }, 400);
     }
 
-    if (
-      age !== null &&
-      (!Number.isInteger(age) || age < 0 || age > 130)
-    ) {
-      return json(
-        { error: "Invalid patient age" },
-        400
-      );
+    // 5. Gender validation
+    if (!["Male", "Female", "Other"].includes(gender)) {
+      return json({ error: "Select a valid patient gender" }, 400);
     }
 
-    if (
-      !["normal", "elderly", "emergency"].includes(priority)
-    ) {
-      return json(
-        { error: "Invalid booking priority" },
-        400
-      );
+    // 6. Date validation
+    const date = String(body.date || "");
+    if (!date || !isValidDate(date)) {
+      return json({ error: "A valid appointment date is required (YYYY-MM-DD)" }, 400);
     }
 
+    // 7. Priority validation
+    const rawPriority =
+      body.isEmergency === true
+        ? "emergency"
+        : String(body.priority || "normal").toLowerCase();
+
+    if (!["normal", "emergency"].includes(rawPriority)) {
+      return json({ error: "Select a valid booking priority" }, 400);
+    }
+    const priority = rawPriority;
+    const isEmergency = priority === "emergency";
+
+    // 8. Service validation
+    const serviceName = String(body.serviceName || body.service || "");
+    if (!serviceName) {
+      return json({ error: "Appointment service is required" }, 400);
+    }
+
+    // 9. Slot validation
     const rawSlot =
-      body.slot && typeof body.slot === "object"
+      body.slot && typeof body.slot === "object" && !Array.isArray(body.slot)
         ? body.slot
         : {};
-
     const normalizedSlot = normalizeSlot(body.slot);
-
     if (!normalizedSlot) {
-      return json(
-        { error: "A valid session slot is required" },
-        400
-      );
+      return json({ error: "A valid appointment session slot is required" }, 400);
     }
 
     const slotDetails = {
       open: String(rawSlot.open || ""),
       close: String(rawSlot.close || ""),
       checkupStartTime: String(
-        rawSlot.checkupStartTime ||
-        rawSlot.checkupStart ||
-        ""
+        rawSlot.checkupStartTime || rawSlot.checkupStart || rawSlot.open || ""
       ),
     };
 
@@ -648,210 +525,226 @@ export async function POST(request) {
       body.time ||
       slotDetails.checkupStartTime ||
       slotDetails.open ||
-      (typeof body.slot === "string"
-        ? body.slot
-        : "") ||
+      (typeof body.slot === "string" ? body.slot : "") ||
       ""
-    ).trim();
+    );
 
     if (!time) {
-      return json(
-        { error: "Appointment time is required" },
-        400
-      );
+      return json({ error: "Appointment time is required" }, 400);
     }
 
-    const userFilter = validId(userId)
-      ? { _id: new ObjectId(userId) }
-      : { id: userId };
+    // 10. Find authorized team profile in `team`
+    const teamFilter = validId(userId)
+      ? { _id: new ObjectId(userId), role }
+      : { id: userId, role };
 
-    const userProfile = await db
-      .collection("users")
-      .findOne(userFilter);
-
-    if (!userProfile) {
+    const teamProfile = await db.collection("team").findOne(teamFilter);
+    if (!teamProfile) {
       return json(
-        { error: "User profile not found" },
+        { error: `${role === "doctor" ? "Doctor" : "Staff"} profile not found` },
         404
       );
     }
 
+    const actorName = String(
+      teamProfile.name ||
+      teamProfile.fullName ||
+      session?.user?.name ||
+      (role === "doctor" ? "Doctor" : "Staff")
+    );
+
+    const actorEmail = String(
+      session?.user?.email || teamProfile.email || ""
+    );
+
+    // 11. Fetch clinic/store & owner details from their respective collections
+    const category = String(teamProfile.category || "clinic").toLowerCase();
+    const collectionName = getBusinessCollectionName(category);
+
+    const rawClinicId = teamProfile.clinicId || teamProfile.businessId;
+    const rawOwnerId = teamProfile.ownerId;
+
+    const clinicIdStr = rawClinicId ? String(rawClinicId) : "";
+    const ownerIdStr = rawOwnerId ? String(rawOwnerId) : "";
+
+    const clinicFilter =
+      clinicIdStr && ObjectId.isValid(clinicIdStr)
+        ? { _id: new ObjectId(clinicIdStr) }
+        : { _id: clinicIdStr };
+
+    const ownerFilter =
+      ownerIdStr && ObjectId.isValid(ownerIdStr)
+        ? { _id: new ObjectId(ownerIdStr) }
+        : { _id: ownerIdStr };
+
+    const [businessDoc, ownerDoc] = await Promise.all([
+      clinicIdStr ? db.collection(collectionName).findOne(clinicFilter) : null,
+      ownerIdStr ? db.collection("owners").findOne(ownerFilter) : null,
+    ]);
+
+    if (!businessDoc) {
+      return json(
+        { error: `Linked ${category} details not found in "${collectionName}" collection` },
+        404
+      );
+    }
+
+    const businessId = String(businessDoc._id);
+    const businessName = String(
+      businessDoc.name ||
+      businessDoc.clinicName ||
+      businessDoc.businessName ||
+      businessDoc.storeName ||
+      ""
+    );
+
+    const address = String(businessDoc.address || "");
+    const city = String(businessDoc.city || "");
+    const pincode = String(businessDoc.pincode || "");
+
+    const ownerName = String(
+      ownerDoc?.name || ownerDoc?.ownerName || businessDoc.ownerName || businessName
+    );
+
+    const ownerEmail = String(
+      ownerDoc?.email || ownerDoc?.ownerEmail || businessDoc.ownerEmail || ""
+    );
+
+    const ownerPhone = String(
+      ownerDoc?.phone || ownerDoc?.ownerPhone || businessDoc.phone || ""
+    );
+
+    // 12. Doctor & Provider info
     const doctorId =
       role === "doctor"
         ? String(userId)
-        : String(
-            userProfile.doctorId ||
-            userProfile.assignedDoctorId ||
-            ""
-          );
+        : String(teamProfile.doctorId || teamProfile.assignedDoctorId || "");
 
-    const doctorName = String(
-      userProfile.name ||
-      userProfile.fullName ||
-      ""
-    );
+    const doctorName =
+      role === "doctor"
+        ? actorName
+        : String(teamProfile.doctorName || "");
 
-    const clinicId = String(
-      userProfile.clinicId || ""
-    );
-
-    const clinicName = String(
-      userProfile.businessName ||
-      userProfile.clinicName ||
-      ""
-    );
-
-    if (!doctorId || !clinicId) {
+    if (!doctorId || !doctorName) {
       return json(
-        {
-          error:
-            "Doctor or clinic information is missing from the profile.",
-        },
+        { error: "Doctor information is missing from the team profile" },
         400
       );
     }
 
+    // 13. Calculate fee / amount from team profile
+    const matchedService = Array.isArray(teamProfile.services)
+      ? teamProfile.services.find(
+          (s) => String(s?.name || "").toLowerCase() === serviceName.toLowerCase()
+        )
+      : null;
+
+    const serviceCharge = Number(matchedService?.charge ?? teamProfile.fee ?? 0);
+    const bookingCharge = isEmergency
+      ? Number(teamProfile.emergencyBookingCharge ?? 0)
+      : Number(teamProfile.bookingCharge ?? 0);
+    const amount = Number(body.amount ?? 0) || 0;
+
+    // 14. Sequence & Token calculation
     const doctorVariants = idVariants(doctorId);
-
-    const countFilter = {
-      doctorId: { $in: doctorVariants },
-      ...bookingDateQuery(date),
-    };
-
     const existingBookings = await db
       .collection("bookings")
-      .find(countFilter)
+      .find({
+        doctorId: { $in: doctorVariants },
+        ...bookingDateQuery(date),
+      })
       .toArray();
 
     const slotBookings = existingBookings.filter(
-      (booking) => {
-        const existingSlot = normalizeSlot(
-          booking.slotTime || booking.slot
-        );
-
-        return existingSlot === normalizedSlot;
-      }
+      (booking) => normalizeSlot(booking.slotTime || booking.slot) === normalizedSlot
     );
+
+    const aheadCount = slotBookings.filter((booking) => {
+      const status = String(booking.status || "waiting").toLowerCase();
+      return ["waiting", "serving", "in-progress"].includes(status);
+    }).length;
 
     const sequence = slotBookings.length + 1;
-
     const token = `A${String(sequence).padStart(3, "0")}`;
-
-    const duration = Math.max(
-      1,
-      Number(userProfile.duration) || 20
-    );
-
-    function getExpectedTurnAt(
-      dateValue,
-      timeValue,
-      offsetMinutes
-    ) {
-      const match = String(timeValue).match(
-        /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i
-      );
-
-      if (!match) return null;
-
-      let hours = Number(match[1]);
-      const minutes = Number(match[2]);
-
-      const meridiem = match[3].toUpperCase();
-
-      if (
-        hours < 1 ||
-        hours > 12 ||
-        minutes < 0 ||
-        minutes > 59
-      ) {
-        return null;
-      }
-
-      if (meridiem === "AM") {
-        hours = hours === 12 ? 0 : hours;
-      } else {
-        hours = hours === 12 ? 12 : hours + 12;
-      }
-
-      const localStart = new Date(
-        `${dateValue}T${String(hours).padStart(2, "0")}:${String(
-          minutes
-        ).padStart(2, "0")}:00+05:30`
-      );
-
-      if (Number.isNaN(localStart.getTime())) {
-        return null;
-      }
-
-      localStart.setMinutes(
-        localStart.getMinutes() + offsetMinutes
-      );
-
-      return localStart;
-    }
-
-    const expectedTurnAt = getExpectedTurnAt(
-      date,
-      time,
-      (sequence - 1) * duration
-    );
-
+    const duration = Math.max(1, Number(teamProfile.duration) || 20);
+    const bookingType = String(body.bookingType || "appointment").toLowerCase();
     const now = new Date();
 
+    // 15. Build MongoDB booking document
     const newBooking = {
       bookingReference: crypto.randomUUID(),
-
       token,
       sequence,
 
       userId: String(userId),
+      userName: actorName,
+      userEmail: actorEmail,
 
-      userEmail: String(
-        session?.user?.email ||
-        userProfile.email ||
-        ""
-      ),
+      createdBy: {
+        id: String(userId),
+        role,
+        name: actorName,
+        email: actorEmail,
+      },
 
-      clinicId,
-      clinicName,
+      ownerId: ownerIdStr,
+      ownerName,
+      ownerEmail,
+      ownerPhone,
 
-      address: String(userProfile.address || ""),
+      businessId,
+      businessName,
+      address,
+      city,
+      pincode,
+      category,
+      collection: collectionName,
+
+      clinicId: businessId,
+      clinicName: businessName,
 
       doctorId,
       doctorName,
-
-      duration,
+      providerId: doctorId,
+      providerName: doctorName,
 
       serviceName,
+      duration,
 
       date,
       time,
-
       slot: slotDetails,
 
-      patient: {
-        name: patientName,
-        type: patientType,
-        ...(age !== null ? { age } : {}),
+      customer: {
+        name: customerName,
+        phone: customerPhone,
+        bookingFor,
+        age: customerAge,
         gender,
-        ...(phone ? { phone } : {}),
       },
 
+      customerName,
+      customerPhone,
+      bookingFor,
+      customerAge,
+      customerGender: gender,
+
       priority,
+      isEmergency,
+      bookingType,
+      arrivalTime: null,
 
       status: "waiting",
-
-      paymentStatus: "unpaid",
-
-      ...(expectedTurnAt
-        ? { expectedTurnAt }
-        : {}),
+      paymentStatus: String(body.paymentStatus || "unpaid").toLowerCase(),
+      razorpayOrderId: null,
+      paymentId: null,
+      amount,
+      currency: "INR",
 
       ...(role === "staff"
         ? {
-            staffId: validId(userId)
-              ? new ObjectId(userId)
-              : userId,
+            staffId: validId(userId) ? new ObjectId(userId) : userId,
+            staffName: actorName,
           }
         : {}),
 
@@ -859,39 +752,37 @@ export async function POST(request) {
       updatedAt: now,
     };
 
-    const insertResult = await db
-      .collection("bookings")
-      .insertOne(newBooking);
-
+    const insertResult = await db.collection("bookings").insertOne(newBooking);
     const createdBooking = {
       ...newBooking,
       _id: insertResult.insertedId,
     };
 
-    // IMPORTANT: await async normalization.
-    const customer = await normalizeBooking(
-      db,
-      createdBooking
-    );
+    const customer = await normalizeBooking(db, createdBooking);
 
     return json(
       {
         success: true,
-        message: "Patient booked successfully",
+        message:
+          role === "doctor"
+            ? "Patient booked successfully by doctor"
+            : "Patient booked successfully by staff",
+        role,
+        createdBy: newBooking.createdBy,
+        clinicId: businessId,
+        clinicName: businessName,
+        doctorId,
+        doctorName,
+        tokenNumber: token,
+        aheadCount,
+        amount,
         customer,
       },
       201
     );
   } catch (error) {
-    console.error(
-      "POST /api/team/customer:",
-      error
-    );
-
-    return json(
-      { error: "Failed to book patient" },
-      500
-    );
+    console.error("POST /api/team/customer:", error);
+    return json({ error: "Failed to book patient" }, 500);
   }
 }
 
@@ -904,41 +795,20 @@ export async function PATCH(request) {
 
   try {
     const context = await getAuthorizedContext();
-
     if (context.response) return context.response;
 
-    const {
-      session,
-      role,
-      userId,
-      client,
-      db,
-    } = context;
+    const { role, userId, client, db } = context;
 
     let body;
-
     try {
       body = await request.json();
     } catch {
-      return json(
-        { error: "Invalid JSON body" },
-        400
-      );
+      return json({ error: "Invalid JSON body" }, 400);
     }
 
-    const requestedRole = String(
-      body.role || role
-    ).trim().toLowerCase();
-
-    const bookingId = String(
-      body.bookingId ||
-      body.customerId ||
-      ""
-    ).trim();
-
-    let action = String(
-      body.action || ""
-    ).trim().toLowerCase();
+    const requestedRole = String(body.role || role).toLowerCase();
+    const bookingId = String(body.bookingId || body.customerId || "");
+    let action = String(body.action || "").toLowerCase();
 
     if (!action && body.status) {
       const statusMap = {
@@ -948,162 +818,65 @@ export async function PATCH(request) {
         cancelled: "cancel",
         canceled: "cancel",
       };
-
-      action =
-        statusMap[String(body.status).toLowerCase()] ||
-        "";
+      action = statusMap[String(body.status).toLowerCase()] || "";
     }
 
-    const date = String(
-      body.date || ""
-    ).trim();
+    const date = String(body.date || "");
+    let requestedSlot = String(body.slot || "");
 
-    let requestedSlot = String(
-      body.slot || ""
-    ).trim();
-
-    if (
-      !VALID_ROLES.includes(requestedRole) ||
-      requestedRole !== role
-    ) {
-      return json(
-        { error: "Forbidden: role mismatch" },
-        403
-      );
+    if (!VALID_ROLES.includes(requestedRole) || requestedRole !== role) {
+      return json({ error: "Forbidden: role mismatch" }, 403);
     }
-
     if (!validId(bookingId)) {
-      return json(
-        { error: "A valid bookingId is required" },
-        400
-      );
+      return json({ error: "A valid bookingId is required" }, 400);
     }
-
-    if (
-      !["start", "complete", "cancel"].includes(action)
-    ) {
-      return json(
-        {
-          error:
-            'Action must be "start", "complete", or "cancel"',
-        },
-        400
-      );
+    if (!["start", "complete", "cancel"].includes(action)) {
+      return json({ error: 'Action must be "start", "complete", or "cancel"' }, 400);
     }
-
     if (!isValidDate(date)) {
-      return json(
-        {
-          error: "A valid date is required (YYYY-MM-DD)",
-        },
-        400
-      );
+      return json({ error: "A valid date is required (YYYY-MM-DD)" }, 400);
     }
 
-    const assignmentField =
-      role === "doctor" ? "doctorId" : "staffId";
-
+    const assignmentField = role === "doctor" ? "doctorId" : "staffId";
     const assigneeVariants = idVariants(userId);
-
     if (!assigneeVariants.length) {
-      return json(
-        { error: "Invalid team member ID" },
-        400
-      );
+      return json({ error: "Invalid team member ID" }, 400);
     }
 
     const assignmentFilter = {
       _id: new ObjectId(bookingId),
-      [assignmentField]: {
-        $in: assigneeVariants,
-      },
+      [assignmentField]: { $in: assigneeVariants },
     };
 
     const bookings = db.collection("bookings");
-
-    const target = await bookings.findOne(
-      assignmentFilter
-    );
+    const target = await bookings.findOne(assignmentFilter);
 
     if (!target) {
-      return json(
-        {
-          error:
-            "Booking not found or not assigned to you",
-        },
-        404
-      );
+      return json({ error: "Booking not found or not assigned to you" }, 404);
     }
 
-    // Async normalization.
-    const normalizedTarget = await normalizeBooking(
-      db,
-      target
-    );
-
+    const normalizedTarget = await normalizeBooking(db, target);
     if (normalizedTarget.date !== date) {
-      return json(
-        {
-          error: "Booking does not belong to this date",
-        },
-        409
-      );
+      return json({ error: "Booking does not belong to this date" }, 409);
     }
 
-    if (!requestedSlot) {
-      requestedSlot = normalizedTarget.slot;
+    if (!requestedSlot) requestedSlot = normalizedTarget.slot;
+    const currentStatus = String(target.status || "waiting").toLowerCase();
+
+    if (action === "start" && currentStatus !== "waiting") {
+      return json({ error: `Cannot start a booking with status "${currentStatus}"` }, 409);
     }
-
-    const currentStatus = String(
-      target.status || "waiting"
-    ).toLowerCase();
-
-    if (
-      action === "start" &&
-      currentStatus !== "waiting"
-    ) {
-      return json(
-        {
-          error: `Cannot start a booking with status "${currentStatus}"`,
-        },
-        409
-      );
+    if (action === "complete" && currentStatus !== "serving") {
+      return json({ error: 'Only a patient with status "serving" can be completed' }, 409);
     }
-
-    if (
-      action === "complete" &&
-      currentStatus !== "serving"
-    ) {
-      return json(
-        {
-          error:
-            'Only a patient with status "serving" can be completed',
-        },
-        409
-      );
-    }
-
-    if (
-      action === "cancel" &&
-      currentStatus === "completed"
-    ) {
-      return json(
-        {
-          error: "Completed bookings cannot be cancelled",
-        },
-        409
-      );
+    if (action === "cancel" && currentStatus === "completed") {
+      return json({ error: "Completed bookings cannot be cancelled" }, 409);
     }
 
     const nextStatus =
-      action === "start"
-        ? "serving"
-        : action === "complete"
-        ? "completed"
-        : "cancelled";
+      action === "start" ? "serving" : action === "complete" ? "completed" : "cancelled";
 
     const now = new Date();
-
     let updatedBooking = null;
     let conflict = null;
     let useTransaction = true;
@@ -1115,155 +888,87 @@ export async function PATCH(request) {
         conflict = null;
         updatedBooking = null;
 
-        const freshTarget = await bookings.findOne(
-          assignmentFilter,
-          { session: mongoSession }
-        );
-
+        const freshTarget = await bookings.findOne(assignmentFilter, { session: mongoSession });
         if (!freshTarget) {
-          conflict = {
-            status: 404,
-            error:
-              "Booking not found or not assigned to you",
-          };
-
+          conflict = { status: 404, error: "Booking not found or not assigned to you" };
           return;
         }
 
-        const freshStatus = String(
-          freshTarget.status || "waiting"
-        ).toLowerCase();
+        const freshStatus = String(freshTarget.status || "waiting").toLowerCase();
 
         if (action === "start") {
           if (freshStatus !== "waiting") {
             conflict = {
               status: 409,
-              error:
-                `Booking is no longer waiting (current status: ${freshStatus})`,
+              error: `Booking is no longer waiting (current status: ${freshStatus})`,
             };
-
             return;
           }
 
-          const activeQuery = {
-            [assignmentField]: {
-              $in: assigneeVariants,
-            },
-
-            status: {
-              $in: ["serving", "in-progress"],
-            },
-
-            ...bookingDateQuery(date),
-          };
-
           const activeBookings = await bookings
-            .find(activeQuery, {
-              session: mongoSession,
-            })
+            .find(
+              {
+                [assignmentField]: { $in: assigneeVariants },
+                status: { $in: ["serving", "in-progress"] },
+                ...bookingDateQuery(date),
+              },
+              { session: mongoSession }
+            )
             .toArray();
 
-          const otherActive = activeBookings.find(
-            (booking) => {
-              if (
-                String(booking._id) === bookingId
-              ) {
-                return false;
-              }
-
-              const activeDate = dateKey(
-                booking.date ||
-                booking.bookingDate ||
-                booking.createdAt ||
-                booking.expectedTurnAt
-              );
-
-              const activeSlot = normalizeSlot(
-                booking.slotTime || booking.slot
-              );
-
-              return (
-                activeDate === date &&
-                (
-                  !requestedSlot ||
-                  activeSlot === requestedSlot
-                )
-              );
-            }
-          );
+          const otherActive = activeBookings.find((booking) => {
+            if (String(booking._id) === bookingId) return false;
+            const activeDate = dateKey(
+              booking.date || booking.bookingDate || booking.createdAt || booking.expectedTurnAt
+            );
+            const activeSlot = normalizeSlot(booking.slotTime || booking.slot);
+            return activeDate === date && (!requestedSlot || activeSlot === requestedSlot);
+          });
 
           if (otherActive) {
             conflict = {
               status: 409,
-              error:
-                "Another patient is already being checked. Mark that patient Done first.",
-              activeBookingId: String(
-                otherActive._id
-              ),
+              error: "Another patient is already being checked. Mark that patient Done first.",
+              activeBookingId: String(otherActive._id),
             };
-
             return;
           }
-        } else if (
-          action === "complete" &&
-          freshStatus !== "serving"
-        ) {
+        } else if (action === "complete" && freshStatus !== "serving") {
           conflict = {
             status: 409,
-            error:
-              `Only a serving patient can be completed (current status: ${freshStatus})`,
+            error: `Only a serving patient can be completed (current status: ${freshStatus})`,
           };
-
           return;
-        } else if (
-          action === "cancel" &&
-          freshStatus === "completed"
-        ) {
-          conflict = {
-            status: 409,
-            error:
-              "Completed bookings cannot be cancelled",
-          };
-
+        } else if (action === "cancel" && freshStatus === "completed") {
+          conflict = { status: 409, error: "Completed bookings cannot be cancelled" };
           return;
         }
 
         const updateFields = {
           status: nextStatus,
           updatedAt: now,
-
           ...(action === "start"
             ? { checkupStartedAt: now }
             : action === "complete"
-            ? { checkupCompletedAt: now }
-            : { cancelledAt: now }),
+              ? { checkupCompletedAt: now }
+              : { cancelledAt: now }),
         };
 
         const result = await bookings.updateOne(
           {
             _id: freshTarget._id,
-
-            [assignmentField]: {
-              $in: assigneeVariants,
-            },
-
+            [assignmentField]: { $in: assigneeVariants },
             status: freshTarget.status ?? "waiting",
           },
-          {
-            $set: updateFields,
-          },
-          {
-            session: mongoSession,
-          }
+          { $set: updateFields },
+          { session: mongoSession }
         );
 
         if (result.modifiedCount !== 1) {
           conflict = {
             status: 409,
-            error:
-              "Booking changed concurrently. Refresh and try again.",
+            error: "Booking changed concurrently. Refresh and try again.",
           };
-
           return;
         }
 
@@ -1275,7 +980,6 @@ export async function PATCH(request) {
     } catch (txError) {
       useTransaction = false;
 
-      // Fallback for standalone MongoDB deployments.
       if (
         txError?.code === 20 ||
         /transaction numbers are only allowed|replica set|does not support transactions/i.test(
@@ -1283,60 +987,28 @@ export async function PATCH(request) {
         )
       ) {
         if (action === "start") {
-          const activeQuery = {
-            [assignmentField]: {
-              $in: assigneeVariants,
-            },
-
-            status: {
-              $in: ["serving", "in-progress"],
-            },
-
-            ...bookingDateQuery(date),
-          };
-
           const activeBookings = await bookings
-            .find(activeQuery)
+            .find({
+              [assignmentField]: { $in: assigneeVariants },
+              status: { $in: ["serving", "in-progress"] },
+              ...bookingDateQuery(date),
+            })
             .toArray();
 
-          const otherActive = activeBookings.find(
-            (booking) => {
-              if (
-                String(booking._id) === bookingId
-              ) {
-                return false;
-              }
-
-              const activeDate = dateKey(
-                booking.date ||
-                booking.bookingDate ||
-                booking.createdAt ||
-                booking.expectedTurnAt
-              );
-
-              const activeSlot = normalizeSlot(
-                booking.slotTime || booking.slot
-              );
-
-              return (
-                activeDate === date &&
-                (
-                  !requestedSlot ||
-                  activeSlot === requestedSlot
-                )
-              );
-            }
-          );
+          const otherActive = activeBookings.find((booking) => {
+            if (String(booking._id) === bookingId) return false;
+            const activeDate = dateKey(
+              booking.date || booking.bookingDate || booking.createdAt || booking.expectedTurnAt
+            );
+            const activeSlot = normalizeSlot(booking.slotTime || booking.slot);
+            return activeDate === date && (!requestedSlot || activeSlot === requestedSlot);
+          });
 
           if (otherActive) {
             return json(
               {
-                error:
-                  "Another patient is already being checked. Mark that patient Done first.",
-
-                activeBookingId: String(
-                  otherActive._id
-                ),
+                error: "Another patient is already being checked. Mark that patient Done first.",
+                activeBookingId: String(otherActive._id),
               },
               409
             );
@@ -1346,41 +1018,31 @@ export async function PATCH(request) {
         const updateFields = {
           status: nextStatus,
           updatedAt: now,
-
           ...(action === "start"
             ? { checkupStartedAt: now }
             : action === "complete"
-            ? { checkupCompletedAt: now }
-            : { cancelledAt: now }),
+              ? { checkupCompletedAt: now }
+              : { cancelledAt: now }),
         };
 
-        // Keep status validation in the fallback too.
         const expectedStatus =
           action === "start"
             ? "waiting"
             : action === "complete"
-            ? "serving"
-            : currentStatus;
+              ? "serving"
+              : currentStatus;
 
         const result = await bookings.updateOne(
           {
             _id: new ObjectId(bookingId),
-
-            [assignmentField]: {
-              $in: assigneeVariants,
-            },
-
+            [assignmentField]: { $in: assigneeVariants },
             status: expectedStatus,
           },
-          {
-            $set: updateFields,
-          }
+          { $set: updateFields }
         );
 
         if (result.modifiedCount === 1) {
-          updatedBooking = await bookings.findOne({
-            _id: new ObjectId(bookingId),
-          });
+          updatedBooking = await bookings.findOne({ _id: new ObjectId(bookingId) });
         }
       } else {
         throw txError;
@@ -1391,62 +1053,33 @@ export async function PATCH(request) {
       return json(
         {
           error: conflict.error,
-
-          ...(conflict.activeBookingId
-            ? {
-                activeBookingId:
-                  conflict.activeBookingId,
-              }
-            : {}),
+          ...(conflict.activeBookingId ? { activeBookingId: conflict.activeBookingId } : {}),
         },
         conflict.status
       );
     }
 
     if (!updatedBooking) {
-      return json(
-        {
-          error:
-            "Could not update booking status",
-        },
-        409
-      );
+      return json({ error: "Could not update booking status" }, 409);
     }
 
-    // IMPORTANT: await async normalization.
-    const customer = await normalizeBooking(
-      db,
-      updatedBooking
-    );
+    const customer = await normalizeBooking(db, updatedBooking);
 
     return json({
       success: true,
-
       action,
-
       status: nextStatus,
-
       customer,
-
       message:
         action === "start"
           ? "Checkup started"
           : action === "complete"
-          ? "Patient marked as completed"
-          : "Booking cancelled",
+            ? "Patient marked as completed"
+            : "Booking cancelled",
     });
   } catch (error) {
-    console.error(
-      "PATCH /api/team/customer:",
-      error
-    );
-
-    return json(
-      {
-        error: "Failed to update patient checkup",
-      },
-      500
-    );
+    console.error("PATCH /api/team/customer:", error);
+    return json({ error: "Failed to update patient checkup" }, 500);
   } finally {
     if (mongoSession) {
       await mongoSession.endSession();

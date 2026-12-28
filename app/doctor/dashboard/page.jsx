@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
-import TeamDashboard from "@/components/dashboard/TeamDashboard";
+import TeamDashboard from "@/components/team-dashboard";
 import { LoaderCircle } from "lucide-react";
 
 export default function DoctorDashboardPage() {

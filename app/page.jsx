@@ -1,4 +1,3 @@
- 
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { getServerSession } from "next-auth";
@@ -7,8 +6,13 @@ import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 
 function Loading() {
   return (
-    <div className="fixed inset-0 flex items-center justify-center bg-white">
-      <div className="h-9 w-9 animate-spin rounded-full border-4 border-gray-200 border-t-indigo-600" />
+    <div className="fixed inset-0 z-50 flex min-h-screen items-center justify-center bg-white">
+      <div className="flex flex-col items-center gap-4">
+        <div className="h-10 w-10 animate-spin rounded-full border-4 border-gray-200 border-t-indigo-600" />
+        <p className="text-sm font-medium text-gray-500">
+          Please wait...
+        </p>
+      </div>
     </div>
   );
 }
@@ -18,20 +22,17 @@ async function HomeRedirect() {
 
   const session = await getServerSession(authOptions);
 
-  if (!session?.user) redirect("/signin");
+  if (!session?.user) {
+    redirect("/signin");
+  }
 
   const role = String(session.user.role || "").toLowerCase();
 
-  switch (role) {
-    case "owner":
-      redirect("/owner/dashboard");
-    case "doctor":
-      redirect("/doctor/dashboard");
-    case "staff":
-      redirect("/staff/dashboard");
-    default:
-      redirect("/signin");
-  }
+  if (role === "owner") redirect("/owner/dashboard");
+  if (role === "doctor") redirect("/doctor/dashboard");
+  if (role === "staff") redirect("/staff/dashboard");
+
+  redirect("/signin");
 }
 
 export default function HomePage() {

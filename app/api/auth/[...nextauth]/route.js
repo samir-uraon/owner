@@ -1,4 +1,3 @@
-
 import NextAuth from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import CredentialsProvider from "next-auth/providers/credentials";
@@ -6,7 +5,10 @@ import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { ObjectId } from "mongodb";
+
 import clientPromise from "@/lib/mongodb";
+
+const DATABASE_NAME = process.env.MONGODB || "rahul";
 
 const TEAM_ROLES = ["staff", "doctor"];
 const LOGIN_ROLES = ["owner", ...TEAM_ROLES];
@@ -22,89 +24,129 @@ function normalizeRole(value) {
 }
 
 // ==========================================
-// WEB PUSH STATUS FROM MONGODB
+// ACCOUNT COLLECTION
 // ==========================================
- 
 
-async function getWebPushEnabled(userId, role) {
+function getRoleCollection(role) {
+  const collectionMap = {
+    owner: "owners",
+    doctor: "team",
+    staff: "team",
+  };
+
+  return collectionMap[normalizeRole(role)] || null;
+}
+
+// ==========================================
+// ACCOUNT STATUS
+// ==========================================
+
+// Owner must be verified and not suspended.
+function isOwnerActive(owner) {
+  if (!owner || owner.isVerified !== true) return false;
+
+  return (
+    owner.isActive !== false &&
+    String(owner.status || "active").trim().toLowerCase() !==
+      "suspended"
+  );
+}
+
+// Staff and doctor must have an active status.
+function isActiveAccount(account) {
+  return (
+    account?.isActive === true ||
+    String(account?.status || "").trim().toLowerCase() === "active"
+  );
+}
+
+// ==========================================
+// NOTIFICATION STATUS
+// ==========================================
+
+async function getNotificationStatus(userId, role, email) {
   try {
-    if (!userId || !ObjectId.isValid(String(userId))) {
-      return false;
-    }
-
-    const collectionMap = {
-      owner: "owners",
-      doctor: "team",
-      staff: "team",
-    };
-
-    const collectionName = collectionMap[normalizeRole(role)];
-
-    if (!collectionName) {
-      return false;
-    }
-
     const client = await clientPromise;
-    const db = client.db(process.env.MONGODB);
+    const db = client.db(DATABASE_NAME);
 
-    const user = await db.collection(collectionName).findOne(
-      {
-        _id: new ObjectId(String(userId)),
-      },
+    const normalizedRole = normalizeRole(role);
+    const normalizedUserId = String(userId || "").trim();
+    const normalizedUserEmail = normalizeEmail(email);
+
+    if (normalizedRole === "admin") {
+      if (!normalizedUserEmail) {
+        return {
+          webPushEnabled: false,
+          expoPushEnabled: false,
+        };
+      }
+
+      const admin = await db.collection("adminNotifications").findOne(
+        { email: normalizedUserEmail },
+        {
+          projection: {
+            webPushEnabled: 1,
+            expoPushEnabled: 1,
+            webPushSubscription: 1,
+            expoPushToken: 1,
+          },
+        }
+      );
+
+      return {
+        webPushEnabled:
+          admin?.webPushEnabled === true &&
+          Boolean(admin?.webPushSubscription?.endpoint),
+
+        expoPushEnabled:
+          admin?.expoPushEnabled === true &&
+          Boolean(admin?.expoPushToken),
+      };
+    }
+
+    const collectionName = getRoleCollection(normalizedRole);
+
+    if (!collectionName || !normalizedUserId) {
+      return {
+        webPushEnabled: false,
+        expoPushEnabled: false,
+      };
+    }
+
+    if (!ObjectId.isValid(normalizedUserId)) {
+      return {
+        webPushEnabled: false,
+        expoPushEnabled: false,
+      };
+    }
+
+    const account = await db.collection(collectionName).findOne(
+      { _id: new ObjectId(normalizedUserId) },
       {
         projection: {
           webPushEnabled: 1,
-        },
-      }
-    );
-
-    return user?.webPushEnabled === true;
-
-  } catch (error) {
-    console.error("Get Web Push status error:", error);
-    return false;
-  }
-}
-
-async function getExpoPushEnabled(userId, role) {
-  try {
-    if (!userId || !ObjectId.isValid(String(userId))) {
-      return false;
-    }
-
-    const collectionMap = {
-      owner: "owners",
-      doctor: "team",
-      staff: "team",
-    };
-
-    const collectionName = collectionMap[normalizeRole(role)];
-
-    if (!collectionName) {
-      return false;
-    }
-
-    const client = await clientPromise;
-    const db = client.db(process.env.MONGODB);
-
-    const user = await db.collection(collectionName).findOne(
-      {
-        _id: new ObjectId(String(userId)),
-      },
-      {
-        projection: {
           expoPushEnabled: 1,
         },
       }
     );
 
-    return user?.expoPushEnabled === true;
-
+    return {
+      webPushEnabled: account?.webPushEnabled === true,
+      expoPushEnabled: account?.expoPushEnabled === true,
+    };
   } catch (error) {
-    console.error("Get expo Push status error:", error);
-    return false;
+    console.error("Get notification status error:", error);
+
+    return {
+      webPushEnabled: false,
+      expoPushEnabled: false,
+    };
   }
 }
+
+// ==========================================
+// TEAM LOGIN HELPERS
+// ==========================================
 
 function getTeamConditions(identifier) {
   const value = String(identifier || "").trim();
@@ -113,10 +155,11 @@ function getTeamConditions(identifier) {
 
   if (value.includes("@")) {
     const email = normalizeEmail(value);
+    const escapedEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     return [
-      { email },
-      { emailAddress: email },
+      { email: { $regex: `^${escapedEmail}$`, $options: "i" } },
+      { emailAddress: { $regex: `^${escapedEmail}$`, $options: "i" } },
     ];
   }
 
@@ -129,17 +172,12 @@ function getTeamConditions(identifier) {
   ];
 
   if (ObjectId.isValid(value)) {
-    conditions.push({ _id: new ObjectId(value) });
+    conditions.push({
+      _id: new ObjectId(value),
+    });
   }
 
   return conditions;
-}
-
-function isActiveAccount(account) {
-  return (
-    account?.isActive === true ||
-    String(account?.status || "").trim().toLowerCase() === "active"
-  );
 }
 
 function toTeamUser(account) {
@@ -162,7 +200,7 @@ function toTeamUser(account) {
 }
 
 function toOwnerUser(owner) {
-  if (!owner || owner.isVerified !== true) return null;
+  if (!isOwnerActive(owner)) return null;
 
   return {
     id: owner._id.toString(),
@@ -175,12 +213,17 @@ function toOwnerUser(owner) {
 }
 
 async function findTeamMemberByEmail(db, email, role) {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+
+  const escapedEmail = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
   const members = await db
     .collection("team")
     .find({
       $or: [
-        { email: normalizeEmail(email) },
-        { emailAddress: normalizeEmail(email) },
+        { email: { $regex: `^${escapedEmail}$`, $options: "i" } },
+        { emailAddress: { $regex: `^${escapedEmail}$`, $options: "i" } },
       ],
     })
     .toArray();
@@ -194,22 +237,66 @@ async function findTeamMemberByEmail(db, email, role) {
   );
 }
 
+// ==========================================
+// PASSWORD VALIDATION
+// ==========================================
+
+async function verifyPassword(password, storedPassword) {
+  if (
+    typeof password !== "string" ||
+    typeof storedPassword !== "string" ||
+    !storedPassword
+  ) {
+    return false;
+  }
+
+  if (/^\$2[aby]\$\d{2}\$/.test(storedPassword)) {
+    return bcrypt.compare(password, storedPassword);
+  }
+
+  return password === storedPassword;
+}
+
+// ==========================================
+// AUTH OPTIONS
+// ==========================================
+
 export const authOptions = {
   providers: [
+    // ======================================
+    // GOOGLE LOGIN
+    // ======================================
+
     GoogleProvider({
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     }),
+
+    // ======================================
+    // CREDENTIALS LOGIN
+    // ======================================
 
     CredentialsProvider({
       id: "credentials",
       name: "Email, ID and Password",
 
       credentials: {
-        identifier: { label: "Email or Mobile", type: "text" },
-        password: { label: "Password", type: "password" },
-        role: { label: "Role", type: "text" },
-        verificationToken: { label: "Verification Token", type: "text" },
+        identifier: {
+          label: "Email, Mobile, or ID",
+          type: "text",
+        },
+        password: {
+          label: "Password",
+          type: "password",
+        },
+        role: {
+          label: "Role",
+          type: "text",
+        },
+        verificationToken: {
+          label: "Verification Token",
+          type: "text",
+        },
       },
 
       async authorize(credentials) {
@@ -221,12 +308,12 @@ export const authOptions = {
           }
 
           const client = await clientPromise;
-          const db = client.db(process.env.MONGODB);
+          const db = client.db(DATABASE_NAME);
           const now = new Date();
 
-          // ==========================================
+          // ==================================
           // OWNER LOGIN AFTER OTP VERIFICATION
-          // ==========================================
+          // ==================================
 
           if (credentials?.verificationToken) {
             if (role !== "owner") return null;
@@ -246,7 +333,9 @@ export const authOptions = {
                   consumedAt: null,
                 },
                 {
-                  $set: { consumedAt: now },
+                  $set: {
+                    consumedAt: now,
+                  },
                 },
                 {
                   returnDocument: "after",
@@ -275,16 +364,18 @@ export const authOptions = {
             return null;
           }
 
-          // ==========================================
+          // ==================================
           // SUPER ADMIN LOGIN
-          // ==========================================
+          // ==================================
 
           if (role === "admin") {
             const email = normalizeEmail(identifier);
 
-            const adminEmails = (process.env.ADMIN_EMAILS || "")
+            const adminEmails = (
+              process.env.ADMIN_EMAILS || ""
+            )
               .split(",")
-              .map((item) => item.trim().toLowerCase())
+              .map(normalizeEmail)
               .filter(Boolean);
 
             const passwordHash = process.env.ADMIN_PASSWORD;
@@ -298,16 +389,10 @@ export const authOptions = {
               return null;
             }
 
-            let validPassword = false;
-
-            if (/^\$2[aby]\$\d{2}\$/.test(passwordHash)) {
-              validPassword = await bcrypt.compare(
-                password,
-                passwordHash
-              );
-            } else {
-              validPassword = password === passwordHash;
-            }
+            const validPassword = await verifyPassword(
+              password,
+              passwordHash
+            );
 
             if (!validPassword) return null;
 
@@ -321,9 +406,9 @@ export const authOptions = {
             };
           }
 
-          // ==========================================
+          // ==================================
           // OWNER LOGIN
-          // ==========================================
+          // ==================================
 
           if (role === "owner") {
             const conditions = identifier.includes("@")
@@ -346,14 +431,12 @@ export const authOptions = {
 
             if (!validPassword) return null;
 
-            if (owner.isVerified !== true) return null;
-
             return toOwnerUser(owner);
           }
 
-          // ==========================================
+          // ==================================
           // STAFF AND DOCTOR LOGIN
-          // ==========================================
+          // ==================================
 
           const conditions = getTeamConditions(identifier);
 
@@ -361,7 +444,9 @@ export const authOptions = {
 
           const candidates = await db
             .collection("team")
-            .find({ $or: conditions })
+            .find({
+              $or: conditions,
+            })
             .limit(20)
             .toArray();
 
@@ -377,28 +462,14 @@ export const authOptions = {
           const storedPassword =
             account.passwordHash || account.password;
 
-          if (
-            typeof storedPassword !== "string" ||
-            !storedPassword
-          ) {
-            return null;
-          }
-
-          let validPassword = false;
-
-          if (/^\$2[aby]\$\d{2}\$/.test(storedPassword)) {
-            validPassword = await bcrypt.compare(
-              password,
-              storedPassword
-            );
-          } else {
-            validPassword = password === storedPassword;
-          }
+          const validPassword = await verifyPassword(
+            password,
+            storedPassword
+          );
 
           if (!validPassword) return null;
 
           return toTeamUser(account);
-
         } catch (error) {
           console.error("Credentials authorization error:", error);
           return null;
@@ -407,18 +478,14 @@ export const authOptions = {
     }),
   ],
 
-  // ==========================================
-  // SESSION CONFIGURATION
-  // ==========================================
-
   session: {
     strategy: "jwt",
   },
 
   callbacks: {
-    // ==========================================
-    // GOOGLE LOGIN
-    // ==========================================
+    // ======================================
+    // GOOGLE SIGN-IN
+    // ======================================
 
     async signIn({ user, account }) {
       if (account?.provider !== "google") return true;
@@ -426,15 +493,33 @@ export const authOptions = {
 
       try {
         const client = await clientPromise;
-        const db = client.db(process.env.MONGODB);
+        const db = client.db(DATABASE_NAME);
         const email = normalizeEmail(user.email);
         const cookieStore = await cookies();
 
         const requestedRole = normalizeRole(
-          cookieStore.get("zeriy_login_role")?.value || "owner"
+          cookieStore.get("zeriy_login_role")?.value
         );
 
         const now = new Date();
+
+        // Clear role cookie after reading so future logins stay clean
+        try {
+          cookieStore.set("zeriy_login_role", "", {
+            path: "/",
+            maxAge: 0,
+          });
+        } catch {}
+
+        // If cookie is missing/invalid, do not auto-create an owner account
+        if (!LOGIN_ROLES.includes(requestedRole)) {
+          return "/signin?error=RoleRequired";
+        }
+
+        // ==================================
+        // GOOGLE STAFF / DOCTOR LOGIN ONLY
+        // NEVER CREATE A NEW ACCOUNT
+        // ==================================
 
         if (TEAM_ROLES.includes(requestedRole)) {
           const teamMember = await findTeamMemberByEmail(
@@ -453,14 +538,22 @@ export const authOptions = {
 
           const teamUser = toTeamUser(teamMember);
 
-          if (!teamUser) return false;
+          if (!teamUser) {
+            return `/signin?error=${
+              requestedRole === "doctor"
+                ? "DoctorAccessDenied"
+                : "StaffAccessDenied"
+            }`;
+          }
 
           Object.assign(user, teamUser);
 
           return true;
         }
 
-        if (requestedRole !== "owner") return false;
+        // ==================================
+        // GOOGLE OWNER LOGIN / SIGNUP
+        // ==================================
 
         const owners = db.collection("owners");
 
@@ -528,56 +621,92 @@ export const authOptions = {
         Object.assign(user, ownerUser);
 
         return true;
-
       } catch (error) {
         console.error("Google sign-in error:", error);
         return false;
       }
     },
 
-    // ==========================================
+    // ======================================
     // JWT CALLBACK
-    // ==========================================
+    // ======================================
 
-async jwt({ token, user, trigger }) {
-  // Initial login
-  if (user) {
-    token.id = user.id || user._id?.toString() || "";
-    token.name = user.name || "";
-    token.email = normalizeEmail(user.email);
-    token.role = normalizeRole(user.role);
-    token.phone = user.phone || user.mobile || "";
-    token.isConfigured = user.isConfigured ?? false;
+    async jwt({ token, user, trigger }) {
+      // INITIAL LOGIN
+      if (user) {
+        token.id = user.id || user._id?.toString() || "";
+        token.name = user.name || "";
+        token.email = normalizeEmail(user.email);
+        token.role = normalizeRole(user.role);
+        token.phone = user.phone || user.mobile || "";
+        token.isConfigured = user.isConfigured ?? false;
+        token.accountSuspended = false;
+      }
 
-    token.webPushEnabled = await getWebPushEnabled(
-      token.id,
-      token.role
-    );
-    token.expoPushEnabled = await getExpoPushEnabled(
-      token.id,
-      token.role
-    );
-  }
+      // ====================================
+      // CHECK OWNER, STAFF AND DOCTOR STATUS
+      // EVERY TIME THE SESSION IS VALIDATED
+      // ====================================
 
-  // Refresh notification status
-  if (trigger === "update") {
-    token.webPushEnabled = await getWebPushEnabled(
-      token.id,
-      token.role
-    );
+      const role = normalizeRole(token.role);
 
-    token.expoPushEnabled = await getExpoPushEnabled(
-      token.id,
-      token.role
-    );
-  }
+      if (["owner", "staff", "doctor"].includes(role)) {
+        try {
+          const userId = String(token.id || "");
+          const collectionName = getRoleCollection(role);
 
-  return token;
-},
+          if (!ObjectId.isValid(userId) || !collectionName) {
+            token.accountSuspended = true;
+          } else {
+            const client = await clientPromise;
+            const db = client.db(DATABASE_NAME);
 
-    // ==========================================
+            const account = await db.collection(collectionName).findOne(
+              { _id: new ObjectId(userId) },
+              {
+                projection: {
+                  isActive: 1,
+                  status: 1,
+                  isVerified: 1,
+                },
+              }
+            );
+
+            const active =
+              role === "owner"
+                ? isOwnerActive(account)
+                : isActiveAccount(account);
+
+            token.accountSuspended = !active;
+          }
+        } catch (error) {
+          console.error("Account session validation error:", error);
+          token.accountSuspended = true;
+        }
+      }
+
+      // ====================================
+      // REFRESH NOTIFICATION STATUS
+      // ON LOGIN OR SESSION UPDATE
+      // ====================================
+
+      if (user || trigger === "update") {
+        const notificationStatus = await getNotificationStatus(
+          token.id,
+          token.role,
+          token.email
+        );
+
+        token.webPushEnabled = notificationStatus.webPushEnabled;
+        token.expoPushEnabled = notificationStatus.expoPushEnabled;
+      }
+
+      return token;
+    },
+
+    // ======================================
     // SESSION CALLBACK
-    // ==========================================
+    // ======================================
 
     async session({ session, token }) {
       if (session.user) {
@@ -588,20 +717,22 @@ async jwt({ token, user, trigger }) {
         session.user.phone = token.phone || "";
         session.user.isConfigured = token.isConfigured ?? false;
 
-        // Web Push status.
+        session.user.accountSuspended =
+          token.accountSuspended === true;
+
         session.user.webPushEnabled =
           token.webPushEnabled === true;
+
         session.user.expoPushEnabled =
           token.expoPushEnabled === true;
-      
       }
 
       return session;
     },
 
-    // ==========================================
+    // ======================================
     // REDIRECT
-    // ==========================================
+    // ======================================
 
     async redirect({ url, baseUrl }) {
       if (url.startsWith("/")) {

@@ -1,4 +1,4 @@
-
+ 
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
@@ -6,10 +6,10 @@ import { getAdminSession } from "@/lib/admin-auth";
  
 
 const SOURCES = [
-  { category: "clinic", collection: "clinics", label: "Clinic" },
-  { category: "saloon", collection: "saloons", label: "Salon" },
-  { category: "beauty-parlour", collection: "parlour", label: "Beauty Parlour" },
-  { category: "diagnostic-centre", collection: "diagnostic", label: "Diagnostic Centre" },
+  { category: "clinic", label: "Clinic" },
+  { category: "saloon", label: "Salon" },
+  { category: "beauty-parlour", label: "Beauty Parlour" },
+  { category: "diagnostic-centre", label: "Diagnostic Centre" },
 ];
 
 const PRIVATE_FIELDS = {
@@ -21,51 +21,44 @@ const PRIVATE_FIELDS = {
 };
 
 function firstValue(...values) {
-  return values.find(
-    (value) => value !== undefined && value !== null && value !== ""
-  ) ?? null;
+  return (
+    values.find(
+      (value) =>
+        value !== undefined &&
+        value !== null &&
+        value !== ""
+    ) ?? null
+  );
 }
 
 function textValue(value) {
   if (value === undefined || value === null) return "";
+
   if (typeof value === "object") {
-    return String(value.name || value.fullName || value.email || "");
+    return String(
+      value.name ||
+      value.fullName ||
+      value.email ||
+      ""
+    );
   }
+
   return String(value);
 }
 
-function getAppointment(booking) {
-  return booking.appointment || booking;
-}
-
-function normalizeBooking(doc, source) {
-  const appointment = getAppointment(doc);
-  const customer =
-    doc.customer ||
-    doc.user ||
-    doc.patient ||
-    appointment.customer ||
-    appointment.patient ||
-    {};
-
-  const doctor =
-    doc.doctor ||
-    appointment.doctor ||
-    {};
-
-  const business =
-    doc.business ||
-    doc.clinic ||
-    doc.saloon ||
-    doc.parlour ||
-    doc.diagnosticCentre ||
-    {};
+function normalizeBooking(doc) {
+  const customer = doc.customer || {};
+  const createdBy = doc.createdBy || {};
 
   const payment =
     doc.paymentRecord ||
     doc.payment ||
     doc.paymentDetails ||
     {};
+
+  const source = SOURCES.find(
+    (item) => item.category === doc.category
+  );
 
   const bookingId = firstValue(
     doc.bookingReference,
@@ -77,20 +70,51 @@ function normalizeBooking(doc, source) {
   );
 
   return {
-    id: doc._id.toString(),
-    bookingId: textValue(bookingId),
-    category: source.category,
-    categoryLabel: source.label,
+    id: String(doc._id),
 
+    bookingId: textValue(bookingId),
+    bookingReference: textValue(doc.bookingReference),
+    token: textValue(
+      firstValue(
+        doc.tokenNumber,
+        doc.token,
+        doc.sequence
+      )
+    ),
+
+    category: doc.category || "",
+    categoryLabel: source?.label || doc.category || "Unknown",
+
+    // Logged-in account
+    userId: textValue(doc.userId),
+    userName: textValue(
+      firstValue(
+        doc.userName,
+        createdBy.name
+      )
+    ),
+    userEmail: textValue(
+      firstValue(
+        doc.userEmail,
+        createdBy.email
+      )
+    ),
+
+    createdBy: {
+      id: textValue(createdBy.id),
+      role: textValue(createdBy.role),
+      name: textValue(createdBy.name),
+      email: textValue(createdBy.email),
+    },
+
+    // Customer / Patient
     customerName: textValue(
       firstValue(
-        customer.fullName,
         customer.name,
+        customer.fullName,
         doc.customerName,
         doc.patientName,
-        doc.userName,
-        appointment.customerName,
-        appointment.patientName
+        doc.userName
       )
     ),
 
@@ -99,224 +123,407 @@ function normalizeBooking(doc, source) {
         customer.email,
         doc.customerEmail,
         doc.email,
-        appointment.email
+        doc.userEmail
       )
     ),
 
     customerPhone: textValue(
       firstValue(
-        customer.mobile,
         customer.phone,
+        customer.mobile,
         doc.customerPhone,
-        doc.phone,
-        appointment.phone
+        doc.phone
       )
     ),
 
-    doctorName: textValue(
+    bookingFor: textValue(
       firstValue(
-        doctor.fullName,
-        doctor.name,
-        doc.doctorName,
-        appointment.doctorName
+        customer.bookingFor,
+        doc.bookingFor
+      )
+    ),
+
+    customerAge: firstValue(
+      customer.age,
+      doc.customerAge,
+      doc.age
+    ),
+
+    customerGender: textValue(
+      firstValue(
+        customer.gender,
+        doc.customerGender,
+        doc.gender
+      )
+    ),
+
+    // Owner
+    ownerId: textValue(doc.ownerId),
+    ownerName: textValue(doc.ownerName),
+    ownerEmail: textValue(doc.ownerEmail),
+    ownerPhone: textValue(doc.ownerPhone),
+
+    // Business
+    businessId: textValue(
+      firstValue(
+        doc.businessId,
+        doc.clinicId,
+        doc.storeId
       )
     ),
 
     businessName: textValue(
       firstValue(
-        business.businessName,
-        business.clinicName,
-        business.name,
         doc.businessName,
         doc.clinicName,
         doc.saloonName,
         doc.parlourName,
         doc.diagnosticName,
-        appointment.businessName
+        doc.ownerName
       )
     ),
 
+    address: textValue(doc.address),
+    city: textValue(doc.city),
+    pincode: textValue(
+      firstValue(doc.pincode, doc.pinCode)
+    ),
+
+    // Doctor / Staff / Provider
+    providerId: textValue(
+      firstValue(
+        doc.providerId,
+        doc.doctorId,
+        doc.staffId
+      )
+    ),
+
+    providerName: textValue(
+      firstValue(
+        doc.providerName,
+        doc.doctorName,
+        doc.staffName
+      )
+    ),
+
+    doctorName: textValue(
+      firstValue(
+        doc.doctorName,
+        doc.providerName,
+        doc.staffName
+      )
+    ),
+
+    serviceName: textValue(doc.serviceName),
+    duration: firstValue(doc.duration),
+
+    // Appointment
     appointmentDate: firstValue(
-      appointment.date,
-      appointment.appointmentDate,
+      doc.date,
       doc.appointmentDate,
-      doc.date
+      doc.appointment?.date
     ),
 
     appointmentTime: firstValue(
-      appointment.time,
-      appointment.appointmentTime,
+      doc.time,
       doc.appointmentTime,
-      doc.time
+      doc.appointment?.time
     ),
 
-    token: textValue(
-      firstValue(
-        appointment.tokenNumber,
-        appointment.token,
-        doc.tokenNumber,
-        doc.token
-      )
+    slot: doc.slot || doc.appointment?.slot || null,
+
+    arrivalTime: firstValue(doc.arrivalTime),
+
+    // Booking
+    priority: textValue(
+      firstValue(doc.priority, "normal")
+    ),
+
+    isEmergency: doc.isEmergency === true,
+
+    bookingType: textValue(
+      firstValue(doc.bookingType, "appointment")
     ),
 
     status: textValue(
-      firstValue(doc.status, appointment.status, "unknown")
+      firstValue(doc.status, "unknown")
     ),
 
+    // Payment
     paymentStatus: textValue(
       firstValue(
-        payment.status,
         doc.paymentStatus,
-        doc.paymentOrders?.status,
+        payment.status,
         "unknown"
       )
     ),
 
+    paymentId: textValue(
+      firstValue(
+        doc.paymentId,
+        payment.paymentId
+      )
+    ),
+
+    razorpayOrderId: textValue(
+      firstValue(
+        doc.razorpayOrderId,
+        payment.razorpayOrderId
+      )
+    ),
+
     amount: firstValue(
-      payment.amount,
       doc.amount,
       doc.paymentAmount,
       doc.totalAmount,
       doc.fee,
-      null
+      payment.amount
     ),
 
-    createdAt: firstValue(doc.createdAt, doc.bookingDate, null),
+    currency: textValue(
+      firstValue(
+        doc.currency,
+        payment.currency,
+        "INR"
+      )
+    ),
+
+    // Timestamps
+    createdAt: firstValue(
+      doc.createdAt,
+      doc.bookingDate
+    ),
+
+    updatedAt: firstValue(doc.updatedAt),
   };
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export async function GET(req) {
   try {
+    // -----------------------------------------
+    // 1. ADMIN AUTHENTICATION
+    // -----------------------------------------
+
     const admin = await getAdminSession();
 
     if (!admin) {
       return NextResponse.json(
-        { success: false, message: "Unauthorized" },
+        {
+          success: false,
+          message: "Unauthorized",
+        },
         { status: 401 }
       );
     }
 
+    // -----------------------------------------
+    // 2. QUERY PARAMETERS
+    // -----------------------------------------
+
     const { searchParams } = new URL(req.url);
 
     const search = searchParams.get("search")?.trim() || "";
-    const category = searchParams.get("category") || "all";
-    const status = searchParams.get("status") || "all";
 
-    const page = Math.max(1, Number(searchParams.get("page")) || 1);
-    const limit = Math.min(
-      50,
-      Math.max(1, Number(searchParams.get("limit")) || 10)
+    const category = (
+      searchParams.get("category") || "all"
+    ).trim().toLowerCase();
+
+    const status = (
+      searchParams.get("status") || "all"
+    ).trim().toLowerCase();
+
+    const requestedPage = Number(searchParams.get("page"));
+    const requestedLimit = Number(searchParams.get("limit"));
+
+    const page = Math.max(
+      1,
+      Number.isSafeInteger(requestedPage) && requestedPage > 0
+        ? requestedPage
+        : 1
     );
 
-    const selectedSources =
-      category === "all"
-        ? SOURCES
-        : SOURCES.filter((item) => item.category === category);
+    const limit = Math.min(
+      50,
+      Math.max(
+        1,
+        Number.isSafeInteger(requestedLimit) && requestedLimit > 0
+          ? requestedLimit
+          : 10
+      )
+    );
 
-    if (!selectedSources.length) {
+    // -----------------------------------------
+    // 3. CATEGORY VALIDATION
+    // -----------------------------------------
+
+    if (
+      category !== "all" &&
+      !SOURCES.some((item) => item.category === category)
+    ) {
       return NextResponse.json(
-        { success: false, message: "Invalid category" },
+        {
+          success: false,
+          message: "Invalid category",
+        },
         { status: 400 }
       );
     }
 
+    // -----------------------------------------
+    // 4. CONNECT TO MONGODB
+    // -----------------------------------------
+
     const client = await clientPromise;
-    const db = client.db(process.env.MONGODB || "rahul");
 
-    // Fetch a bounded recent set from each business collection.
-    const fetchLimit = Math.min(page * limit * 5, 5000);
-
-    const results = await Promise.all(
-      selectedSources.map(async (source) => {
-        const docs = await db
-          .collection(source.collection)
-          .find(
-            { bookings: { $exists: true, $ne: [] } },
-            { projection: PRIVATE_FIELDS }
-          )
-          .sort({ createdAt: -1, _id: -1 })
-          .limit(fetchLimit)
-          .toArray();
-
-        const bookings = [];
-
-        for (const businessDoc of docs) {
-          const businessBookings = Array.isArray(businessDoc.bookings)
-            ? businessDoc.bookings
-            : [];
-
-          for (const booking of businessBookings) {
-            const normalized = normalizeBooking(
-              {
-                ...booking,
-                business: {
-                  businessName:
-                    businessDoc.businessName ||
-                    businessDoc.clinicName ||
-                    businessDoc.saloonName ||
-                    businessDoc.parlourName ||
-                    businessDoc.diagnosticName ||
-                    businessDoc.name,
-                },
-                businessId: businessDoc._id,
-              },
-              source
-            );
-
-            bookings.push(normalized);
-          }
-        }
-
-        return bookings;
-      })
+    const db = client.db(
+      process.env.MONGODB || "rahul"
     );
 
-    let bookings = results.flat();
+    // IMPORTANT:
+    // Each booking is now a separate document
+    // inside the bookings collection.
 
+    const bookingsCollection = db.collection("bookings");
+
+    // -----------------------------------------
+    // 5. BUILD DATABASE QUERY
+    // -----------------------------------------
+
+    const conditions = [];
+
+    // Category filter
+    if (category !== "all") {
+      conditions.push({
+        category,
+      });
+    }
+
+    // Booking status filter
     if (status !== "all") {
-      bookings = bookings.filter(
-        (booking) =>
-          booking.status.toLowerCase() === status.toLowerCase()
-      );
+      conditions.push({
+        status: {
+          $regex: `^${escapeRegex(status)}$`,
+          $options: "i",
+        },
+      });
     }
 
+    // Search filter
     if (search) {
-      const query = search.toLowerCase();
+      const regex = {
+        $regex: escapeRegex(search),
+        $options: "i",
+      };
 
-      bookings = bookings.filter((booking) =>
-        [
-          booking.bookingId,
-          booking.customerName,
-          booking.customerEmail,
-          booking.customerPhone,
-          booking.doctorName,
-          booking.businessName,
-          booking.token,
-        ].some((value) => value?.toLowerCase().includes(query))
-      );
+      conditions.push({
+        $or: [
+          { bookingReference: regex },
+          { bookingId: regex },
+          { reference: regex },
+          { token: regex },
+          { tokenNumber: regex },
+
+          { userName: regex },
+          { userEmail: regex },
+          { "createdBy.name": regex },
+          { "createdBy.email": regex },
+
+          { customerName: regex },
+          { customerPhone: regex },
+          { customerEmail: regex },
+          { "customer.name": regex },
+          { "customer.phone": regex },
+          { "customer.email": regex },
+
+          { ownerName: regex },
+          { ownerEmail: regex },
+          { ownerPhone: regex },
+
+          { businessName: regex },
+          { clinicName: regex },
+          { saloonName: regex },
+          { parlourName: regex },
+          { diagnosticName: regex },
+
+          { doctorName: regex },
+          { providerName: regex },
+          { staffName: regex },
+
+          { razorpayOrderId: regex },
+          { paymentId: regex },
+        ],
+      });
     }
 
-    bookings.sort((a, b) => {
-      const dateA = new Date(a.createdAt || 0).getTime();
-      const dateB = new Date(b.createdAt || 0).getTime();
-      return dateB - dateA;
-    });
+    const query =
+      conditions.length > 0
+        ? { $and: conditions }
+        : {};
 
-    const total = bookings.length;
-    const start = (page - 1) * limit;
+    // -----------------------------------------
+    // 6. GET TOTAL COUNT
+    // -----------------------------------------
 
-    return NextResponse.json({
-      success: true,
-      bookings: bookings.slice(start, start + limit),
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
+    const total = await bookingsCollection.countDocuments(
+      query
+    );
+
+    // -----------------------------------------
+    // 7. FETCH PAGINATED BOOKINGS
+    // -----------------------------------------
+
+    const docs = await bookingsCollection
+      .find(query, {
+        projection: PRIVATE_FIELDS,
+      })
+      .sort({
+        createdAt: -1,
+        _id: -1,
+      })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .toArray();
+
+    // -----------------------------------------
+    // 8. NORMALIZE BOOKING DOCUMENTS
+    // -----------------------------------------
+
+    const bookings = docs.map(normalizeBooking);
+
+    // -----------------------------------------
+    // 9. RESPONSE
+    // -----------------------------------------
+
+    return NextResponse.json(
+      {
+        success: true,
+
+        bookings,
+
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+          hasNextPage: page * limit < total,
+          hasPreviousPage: page > 1,
+        },
       },
-    });
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+      }
+    );
   } catch (error) {
-    console.error("Admin bookings API error:", error);
+    console.error(
+      "Admin bookings API error:",
+      error?.message || error
+    );
 
     return NextResponse.json(
       {

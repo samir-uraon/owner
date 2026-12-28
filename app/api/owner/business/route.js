@@ -567,7 +567,8 @@ export async function POST(req) {
       ownerId,
       ownerName: owner.name || session.user.name || "",
       ownerEmail: normalizedEmail,
-
+  // Business verification status.
+  isVerify: false,
       category,
       categoryName: categoryConfig.title,
 

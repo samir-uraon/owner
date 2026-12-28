@@ -2,13 +2,51 @@
 import { NextResponse } from "next/server";
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
+import { ObjectId } from "mongodb";
+
 import clientPromise from "@/lib/mongodb";
 
-const ALLOWED_COLLECTIONS = new Set([
-  "owners",
-  "staff",
-  "doctors",
-]);
+// ==========================================
+// ACCOUNT CONFIGURATION
+// ==========================================
+
+const ACCOUNT_CONFIG = {
+  owner: {
+    collection: "owners",
+    fields: ["email", "phone", "mobile"],
+    label: "owner",
+  },
+
+  doctor: {
+    collection: "team",
+    fields: [
+      "email",
+      "phone",
+      "mobile",
+      "employeeId",
+      "teamId",
+      "doctorId",
+    ],
+    label: "doctor",
+  },
+
+  staff: {
+    collection: "team",
+    fields: [
+      "email",
+      "phone",
+      "mobile",
+      "employeeId",
+      "teamId",
+      "staffId",
+    ],
+    label: "staff",
+  },
+};
+
+// ==========================================
+// HASH OTP
+// ==========================================
 
 function hashOTP(otp, secret) {
   return crypto
@@ -17,7 +55,20 @@ function hashOTP(otp, secret) {
     .digest("hex");
 }
 
+// ==========================================
+// SAFE HASH COMPARISON
+// ==========================================
+
 function safeEqual(a, b) {
+  if (
+    typeof a !== "string" ||
+    typeof b !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(a) ||
+    !/^[a-f0-9]{64}$/i.test(b)
+  ) {
+    return false;
+  }
+
   const first = Buffer.from(a, "hex");
   const second = Buffer.from(b, "hex");
 
@@ -27,17 +78,37 @@ function safeEqual(a, b) {
   );
 }
 
+// ==========================================
+// POST
+// ==========================================
+
 export async function POST(request) {
   try {
     const body = await request.json();
 
+    // ==========================================
+    // INPUT
+    // ==========================================
+
     const identifier = String(body.identifier || "").trim();
-    const accountType = String(body.accountType || "")
+
+    const accountType = String(
+      body.accountType || body.role || ""
+    )
       .trim()
       .toLowerCase();
+
     const otp = String(body.otp || "").trim();
+
     const password = String(body.password || "");
-    const confirmPassword = String(body.confirmPassword || "");
+
+    const confirmPassword = String(
+      body.confirmPassword || ""
+    );
+
+    // ==========================================
+    // VALIDATION
+    // ==========================================
 
     if (
       !identifier ||
@@ -61,7 +132,9 @@ export async function POST(request) {
 
     if (password.length < 8) {
       return NextResponse.json(
-        { error: "Password must be at least 8 characters long." },
+        {
+          error: "Password must be at least 8 characters long.",
+        },
         { status: 400 }
       );
     }
@@ -73,18 +146,18 @@ export async function POST(request) {
       );
     }
 
-    const collectionName = {
-      owner: "owners",
-      staff: "staff",
-      doctor: "doctors",
-    }[accountType];
+    const config = ACCOUNT_CONFIG[accountType];
 
-    if (!collectionName || !ALLOWED_COLLECTIONS.has(collectionName)) {
+    if (!config) {
       return NextResponse.json(
         { error: "Invalid account type." },
         { status: 400 }
       );
     }
+
+    // ==========================================
+    // OTP SECRET
+    // ==========================================
 
     const secret = process.env.OTP_SECRET;
 
@@ -95,18 +168,73 @@ export async function POST(request) {
       );
     }
 
+    // ==========================================
+    // DATABASE CONNECTION
+    // ==========================================
+
     const client = await clientPromise;
     const db = client.db(process.env.MONGODB);
-    const accounts = db.collection(collectionName);
+
+    const accounts = db.collection(config.collection);
+
     const otpCollection = db.collection("passwordResetOTPs");
 
-    const account = await accounts.findOne({
-      $or: [
-        { email: identifier.toLowerCase() },
-        { phone: identifier },
-        { mobile: identifier },
-      ],
-    });
+    // ==========================================
+    // IDENTIFIER QUERY
+    // ==========================================
+
+    const identifierConditions = config.fields.map((field) => ({
+      [field]:
+        field === "email"
+          ? identifier.toLowerCase()
+          : identifier,
+    }));
+
+    // Doctor / Staff -> MongoDB _id support
+    if (
+      accountType !== "owner" &&
+      ObjectId.isValid(identifier)
+    ) {
+      identifierConditions.push({
+        _id: new ObjectId(identifier),
+      });
+    }
+
+    const identifierQuery = {
+      $or: identifierConditions,
+    };
+
+    // ==========================================
+    // FIND ACCOUNT
+    // ==========================================
+
+    let account;
+
+    if (accountType === "owner") {
+      account = await accounts.findOne(identifierQuery);
+    } else {
+      account = await accounts.findOne({
+        $and: [
+          identifierQuery,
+          {
+            $or: [
+              {
+                role: {
+                  $regex: `^${accountType}$`,
+                  $options: "i",
+                },
+              },
+              {
+                accountType: {
+                  $regex: `^${accountType}$`,
+                  $options: "i",
+                },
+              },
+            ],
+          },
+        ],
+      });
+    }
 
     if (!account) {
       return NextResponse.json(
@@ -115,42 +243,69 @@ export async function POST(request) {
       );
     }
 
+    // ==========================================
+    // FIND OTP RECORD
+    // ==========================================
+
+    const collectionName = config.collection;
+
     const resetRecord = await otpCollection.findOne({
       accountId: account._id,
       collectionName,
+      accountType,
       expiresAt: { $gt: new Date() },
     });
 
     if (!resetRecord) {
       return NextResponse.json(
-        { error: "OTP is invalid or expired. Request a new OTP." },
+        {
+          error: "OTP is invalid or expired. Request a new OTP.",
+        },
         { status: 400 }
       );
     }
 
-    if (resetRecord.attempts >= 5) {
-      await otpCollection.deleteOne({ _id: resetRecord._id });
+    // ==========================================
+    // ATTEMPT LIMIT
+    // ==========================================
+
+    const currentAttempts = Number(resetRecord.attempts || 0);
+
+    if (currentAttempts >= 5) {
+      await otpCollection.deleteOne({
+        _id: resetRecord._id,
+      });
 
       return NextResponse.json(
-        { error: "Too many incorrect attempts. Request a new OTP." },
+        {
+          error: "Too many incorrect attempts. Request a new OTP.",
+        },
         { status: 429 }
       );
     }
 
+    // ==========================================
+    // VERIFY OTP
+    // ==========================================
+
     const submittedHash = hashOTP(otp, secret);
 
     if (!safeEqual(submittedHash, resetRecord.otpHash)) {
-      const attempts = resetRecord.attempts + 1;
+      const attempts = currentAttempts + 1;
 
       if (attempts >= 5) {
-        await otpCollection.deleteOne({ _id: resetRecord._id });
+        await otpCollection.deleteOne({
+          _id: resetRecord._id,
+        });
       } else {
         await otpCollection.updateOne(
           {
             _id: resetRecord._id,
-            attempts: resetRecord.attempts,
+            attempts: currentAttempts,
           },
-          { $set: { attempts } }
+          {
+            $set: { attempts },
+          }
         );
       }
 
@@ -165,42 +320,65 @@ export async function POST(request) {
       );
     }
 
-  const storedPassword =
-  accountType === "owner"
-    ? await bcrypt.hash(password, 12)
-    : password;
+    // ==========================================
+    // HASH PASSWORD
+    // ==========================================
 
-const result = await accounts.updateOne(
-  { _id: account._id },
-  {
-    $set: {
-      password: storedPassword,
-      passwordUpdatedAt: new Date(),
-    },
-  }
-);
+    const storedPassword =
+      accountType === "owner"
+        ? await bcrypt.hash(password, 12)
+        : password;
+
+    // ==========================================
+    // UPDATE PASSWORD
+    // ==========================================
+
+    const result = await accounts.updateOne(
+      {
+        _id: account._id,
+      },
+      {
+        $set: {
+          password: storedPassword,
+          passwordUpdatedAt: new Date(),
+        },
+      }
+    );
 
     if (result.matchedCount !== 1) {
       return NextResponse.json(
-        { error: "Unable to update the password." },
+        {
+          error: "Unable to update the password.",
+        },
         { status: 500 }
       );
     }
+
+    // ==========================================
+    // DELETE USED OTP
+    // ==========================================
 
     await otpCollection.deleteMany({
       accountId: account._id,
       collectionName,
     });
 
+    // ==========================================
+    // SUCCESS
+    // ==========================================
+
     return NextResponse.json({
       success: true,
       message: "Password reset successfully. You can now sign in.",
     });
+
   } catch (error) {
     console.error("Reset password OTP error:", error);
 
     return NextResponse.json(
-      { error: "Failed to reset password. Please try again." },
+      {
+        error: "Failed to reset password. Please try again.",
+      },
       { status: 500 }
     );
   }

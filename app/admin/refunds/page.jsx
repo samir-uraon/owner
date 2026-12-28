@@ -2,6 +2,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+
 import {
   RefreshCw,
   Search,
@@ -13,23 +14,176 @@ import {
   XCircle,
   IndianRupee,
   AlertCircle,
-  ArrowUpRight,
   ReceiptText,
   CalendarDays,
   CreditCard,
   Building2,
   Filter,
   Mail,
+  Phone,
+  UserRound,
+  Stethoscope,
+  BriefcaseBusiness,
+  MapPin,
+  Ticket,
 } from "lucide-react";
 
 const PAGE_SIZE = 20;
+
+// --------------------------------------------------
+// DATA HELPERS
+// --------------------------------------------------
+
+function getCustomerName(refund) {
+  return (
+    (typeof refund.customer === "object"
+      ? refund.customer?.name
+      : refund.customer) ||
+    refund.customerName ||
+    refund.userName ||
+    refund.user?.name ||
+    "Unknown"
+  );
+}
+
+function getCustomerEmail(refund) {
+  return (
+    refund.customerEmail ||
+    refund.userEmail ||
+    refund.user?.email ||
+    "—"
+  );
+}
+
+function getCustomerPhone(refund) {
+  return (
+    refund.customerPhone ||
+    refund.customer?.phone ||
+    "—"
+  );
+}
+
+function getBookingFor(refund) {
+  return (
+    refund.bookingFor ||
+    refund.customer?.bookingFor ||
+    ""
+  );
+}
+
+function getRefundStatus(refund) {
+  return String(
+    refund.refundStatus ||
+      refund.status ||
+      refund.paymentStatus ||
+      "unknown"
+  ).toLowerCase();
+}
+
+function getRefundAmount(refund) {
+  return (
+    refund.refundAmount ??
+    refund.amountPaise ??
+    refund.amount ??
+    null
+  );
+}
+
+function getBusinessName(refund) {
+  return (
+    refund.businessName ||
+    refund.business ||
+    refund.clinicName ||
+    "Unknown"
+  );
+}
+
+function getProviderName(refund) {
+  return (
+    refund.providerName ||
+    refund.provider?.name ||
+    refund.doctorName ||
+    "—"
+  );
+}
+
+function getPaymentId(refund) {
+  return (
+    refund.razorpayPaymentId ||
+    refund.paymentId ||
+    "—"
+  );
+}
+
+function getOrderId(refund) {
+  return (
+    refund.razorpayOrderId ||
+    refund.orderId ||
+    "—"
+  );
+}
+
+function getBookingId(refund) {
+  return refund.bookingId || "—";
+}
+
+function getBookingToken(refund) {
+  return refund.token || "—";
+}
+
+function getAppointmentDate(refund) {
+  return (
+    refund.appointment?.date ||
+    refund.appointmentDate ||
+    refund.date ||
+    ""
+  );
+}
+
+function getAppointmentTime(refund) {
+  return (
+    refund.appointment?.time ||
+    refund.appointmentTime ||
+    refund.time ||
+    ""
+  );
+}
+
+function getRefundDate(refund) {
+  return (
+    refund.refundProcessedAt ||
+    refund.refundInitiatedAt ||
+    refund.createdAt ||
+    refund.updatedAt ||
+    null
+  );
+}
+
+function getCancellationReason(refund) {
+  return (
+    refund.cancellationReason ||
+    refund.refundReason ||
+    refund.reason ||
+    ""
+  );
+}
+
+function getRefundExpectedDays(refund) {
+  return refund.refundExpectedDays || "";
+}
+
+// --------------------------------------------------
+// FORMAT HELPERS
+// --------------------------------------------------
 
 function formatDate(value) {
   if (!value) return "Date unavailable";
 
   const date = new Date(value);
 
-  if (Number.isNaN(date.getTime())) return "Date unavailable";
+  if (Number.isNaN(date.getTime())) {
+    return "Date unavailable";
+  }
 
   return date.toLocaleString("en-IN", {
     day: "2-digit",
@@ -40,33 +194,79 @@ function formatDate(value) {
   });
 }
 
+function formatAppointmentDate(value) {
+  if (!value) return "";
+
+  const date = new Date(`${value}T00:00:00`);
+
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+
+  return date.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+// MongoDB refund amounts are stored in paise.
+// Example: 50000 paise = ₹500.
 function formatAmount(amount, currency = "INR") {
-  if (amount === null || amount === undefined || amount === "") {
+  if (
+    amount === null ||
+    amount === undefined ||
+    amount === ""
+  ) {
     return "—";
   }
 
   const number = Number(amount);
 
-  if (!Number.isFinite(number)) return String(amount);
+  if (!Number.isFinite(number)) {
+    return "—";
+  }
 
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: currency || "INR",
-    maximumFractionDigits: 2,
-  }).format(number);
+  const rupees = number / 100;
+
+  try {
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency: currency || "INR",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(rupees);
+  } catch {
+    return `₹${rupees.toFixed(2)}`;
+  }
 }
+
+function formatCount(value) {
+  return Number(value || 0).toLocaleString("en-IN");
+}
+
+// --------------------------------------------------
+// STATUS HELPERS
+// --------------------------------------------------
 
 function getStatusStyle(status) {
   const value = String(status || "").toLowerCase();
 
   if (
-    ["processed", "completed", "success", "refunded"].includes(value)
+    ["processed", "completed", "success", "refunded"].includes(
+      value
+    )
   ) {
     return {
-      className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+      className:
+        "border-emerald-200 bg-emerald-50 text-emerald-700",
       icon: CheckCircle2,
-      label: value === "success" ? "Successful" : value,
-      dot: "bg-emerald-500",
+      label:
+        value === "success"
+          ? "Successful"
+          : value === "processed"
+            ? "Processed"
+            : value,
     };
   }
 
@@ -74,29 +274,33 @@ function getStatusStyle(status) {
     ["pending", "initiated", "processing"].includes(value)
   ) {
     return {
-      className: "border-amber-200 bg-amber-50 text-amber-700",
+      className:
+        "border-amber-200 bg-amber-50 text-amber-700",
       icon: Clock3,
       label: value,
-      dot: "bg-amber-500",
     };
   }
 
   if (["failed", "rejected"].includes(value)) {
     return {
-      className: "border-red-200 bg-red-50 text-red-700",
+      className:
+        "border-red-200 bg-red-50 text-red-700",
       icon: XCircle,
       label: value,
-      dot: "bg-red-500",
     };
   }
 
   return {
-    className: "border-gray-200 bg-gray-50 text-gray-600",
+    className:
+      "border-gray-200 bg-gray-50 text-gray-600",
     icon: AlertCircle,
     label: value || "Unknown",
-    dot: "bg-gray-400",
   };
 }
+
+// --------------------------------------------------
+// STATUS BADGE
+// --------------------------------------------------
 
 function StatusBadge({ status }) {
   const config = getStatusStyle(status);
@@ -111,6 +315,10 @@ function StatusBadge({ status }) {
     </span>
   );
 }
+
+// --------------------------------------------------
+// SUMMARY CARD
+// --------------------------------------------------
 
 function SummaryCard({
   title,
@@ -135,7 +343,7 @@ function SummaryCard({
           </p>
 
           <p className="mt-3 text-2xl font-bold tracking-tight text-gray-900">
-            {Number(value || 0).toLocaleString("en-IN")}
+            {formatCount(value)}
           </p>
 
           <p className="mt-1.5 text-xs text-gray-400">
@@ -152,6 +360,10 @@ function SummaryCard({
     </div>
   );
 }
+
+// --------------------------------------------------
+// EMPTY STATE
+// --------------------------------------------------
 
 function EmptyState({ search, status }) {
   return (
@@ -173,6 +385,10 @@ function EmptyState({ search, status }) {
   );
 }
 
+// --------------------------------------------------
+// LOADING STATE
+// --------------------------------------------------
+
 function LoadingState() {
   return (
     <div className="flex flex-col items-center justify-center px-5 py-16">
@@ -186,12 +402,41 @@ function LoadingState() {
       <p className="mt-4 text-sm font-medium text-gray-600">
         Loading refund records...
       </p>
+
       <p className="mt-1 text-xs text-gray-400">
         Please wait while we fetch the latest information.
       </p>
     </div>
   );
 }
+
+// --------------------------------------------------
+// DETAIL ITEM
+// --------------------------------------------------
+
+function DetailItem({ icon: Icon, children }) {
+  if (
+    children === null ||
+    children === undefined ||
+    children === "" ||
+    children === "—"
+  ) {
+    return null;
+  }
+
+  return (
+    <p className="mt-1.5 flex items-center gap-1.5 text-xs text-gray-400">
+      <Icon size={12} className="shrink-0" />
+      <span className="min-w-0 break-all">
+        {children}
+      </span>
+    </p>
+  );
+}
+
+// --------------------------------------------------
+// MAIN PAGE
+// --------------------------------------------------
 
 export default function AdminRefundsPage() {
   const [refunds, setRefunds] = useState([]);
@@ -201,6 +446,8 @@ export default function AdminRefundsPage() {
     processed: 0,
     pending: 0,
     failed: 0,
+    totalRefundAmount: 0,
+    totalRefundAmountInRupees: 0,
   });
 
   const [search, setSearch] = useState("");
@@ -217,13 +464,21 @@ export default function AdminRefundsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  // Tracks the refund currently being processed.
+  const [processingRefundId, setProcessingRefundId] =
+    useState("");
+
+  // ------------------------------------------------
+  // FETCH REFUNDS
+  // ------------------------------------------------
+
   const fetchRefunds = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
 
       const params = new URLSearchParams({
-        search,
+        search: search.trim(),
         status,
         page: String(page),
         limit: String(PAGE_SIZE),
@@ -245,32 +500,55 @@ export default function AdminRefundsPage() {
         );
       }
 
-      setRefunds(Array.isArray(data.refunds) ? data.refunds : []);
+      const records = Array.isArray(data.refunds)
+        ? data.refunds
+        : [];
 
-      setSummary(
-        data.summary || {
-          total: 0,
-          processed: 0,
-          pending: 0,
-          failed: 0,
-        }
-      );
+      setRefunds(records);
 
-      setPagination(
-        data.pagination || {
-          page: 1,
-          limit: PAGE_SIZE,
-          total: 0,
-          totalPages: 1,
-        }
-      );
+      setSummary({
+        total: Number(data.summary?.total || 0),
+        processed: Number(data.summary?.processed || 0),
+        pending: Number(data.summary?.pending || 0),
+        failed: Number(data.summary?.failed || 0),
+        totalRefundAmount:
+          Number(data.summary?.totalRefundAmount || 0),
+        totalRefundAmountInRupees:
+          Number(
+            data.summary?.totalRefundAmountInRupees || 0
+          ),
+      });
 
-      if (data.pagination?.page && data.pagination.page !== page) {
-        setPage(data.pagination.page);
+      const nextPagination = data.pagination || {
+        page: 1,
+        limit: PAGE_SIZE,
+        total: records.length,
+        totalPages: 1,
+      };
+
+      setPagination(nextPagination);
+
+      if (
+        nextPagination.page &&
+        nextPagination.page !== page
+      ) {
+        setPage(nextPagination.page);
       }
     } catch (err) {
-      setError(err.message || "Something went wrong.");
+      setError(
+        err.message || "Something went wrong."
+      );
+
       setRefunds([]);
+
+      setSummary({
+        total: 0,
+        processed: 0,
+        pending: 0,
+        failed: 0,
+        totalRefundAmount: 0,
+        totalRefundAmountInRupees: 0,
+      });
     } finally {
       setLoading(false);
     }
@@ -278,8 +556,123 @@ export default function AdminRefundsPage() {
 
   useEffect(() => {
     const timer = setTimeout(fetchRefunds, 300);
+
     return () => clearTimeout(timer);
   }, [fetchRefunds]);
+
+  // ------------------------------------------------
+  // PROCESS REFUND THROUGH RAZORPAY
+  // ------------------------------------------------
+
+  const handleProcessRefund = async (refund) => {
+    const refundId = refund.refundId;
+    const source = refund.source;
+    const sourceDocumentId = refund.sourceDocumentId;
+
+    if (!refundId || !source || !sourceDocumentId) {
+      alert(
+        "Refund cannot be processed. Required refund information is missing."
+      );
+      return;
+    }
+
+    const currentStatus = getRefundStatus(refund);
+
+    if (
+      !["pending", "initiated"].includes(currentStatus)
+    ) {
+      alert(
+        "This refund is not eligible for processing."
+      );
+      return;
+    }
+
+    const amount = getRefundAmount(refund);
+
+    if (
+      amount === null ||
+      amount === undefined ||
+      !Number.isFinite(Number(amount)) ||
+      Number(amount) <= 0
+    ) {
+      alert("Invalid refund amount.");
+      return;
+    }
+
+    if (processingRefundId) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Are you sure you want to process this refund?\n\n` +
+        `Customer: ${getCustomerName(refund)}\n` +
+        `Refund ID: ${refundId}\n` +
+        `Amount: ${formatAmount(
+          amount,
+          refund.currency || "INR"
+        )}\n\n` +
+        `The actual refund will be initiated through Razorpay.`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setProcessingRefundId(refundId);
+
+      const response = await fetch(
+        "/api/admin/refunds/process",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            source,
+            sourceDocumentId,
+            refundId,
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.message || "Unable to process refund."
+        );
+      }
+
+      if (data.status === "processed") {
+        alert(
+          "Refund successfully processed through Razorpay."
+        );
+      } else {
+        alert(
+          "Refund request submitted successfully. The final refund status is still pending."
+        );
+      }
+
+      await fetchRefunds();
+    } catch (error) {
+      console.error(
+        "Refund processing error:",
+        error
+      );
+
+      alert(
+        error.message ||
+          "Something went wrong while processing the refund."
+      );
+
+      await fetchRefunds();
+    } finally {
+      setProcessingRefundId("");
+    }
+  };
+
+  // ------------------------------------------------
+  // FILTER HANDLERS
+  // ------------------------------------------------
 
   function handleSearchChange(value) {
     setSearch(value);
@@ -291,11 +684,16 @@ export default function AdminRefundsPage() {
     setPage(1);
   }
 
+  // ------------------------------------------------
+  // RENDER
+  // ------------------------------------------------
+
   return (
-    <div className="min-h-screen bg-[#f8f9fc] px-4 py-6 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#f8f9fc] p-4 sm:p-6 lg:p-8">
       <div className="mx-auto max-w-[1600px] space-y-7">
 
-        {/* Page heading */}
+        {/* PAGE HEADING */}
+
         <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-violet-100 text-violet-700">
@@ -307,6 +705,7 @@ export default function AdminRefundsPage() {
                 <h1 className="text-2xl font-bold tracking-tight text-gray-900 sm:text-3xl">
                   Refund Management
                 </h1>
+
                 <span className="rounded-full border border-violet-100 bg-violet-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-700">
                   Finance
                 </span>
@@ -321,7 +720,7 @@ export default function AdminRefundsPage() {
           <button
             type="button"
             onClick={fetchRefunds}
-            disabled={loading}
+            disabled={loading || Boolean(processingRefundId)}
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition hover:border-violet-200 hover:bg-violet-50 hover:text-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw
@@ -332,7 +731,8 @@ export default function AdminRefundsPage() {
           </button>
         </div>
 
-        {/* Summary */}
+        {/* SUMMARY CARDS */}
+
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
             title="Total Refunds"
@@ -367,26 +767,65 @@ export default function AdminRefundsPage() {
           />
         </div>
 
-        {/* Refund records */}
+        {/* PROCESSED REFUND TOTAL */}
+
+        <div className="rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div>
+              <p className="text-sm font-semibold text-gray-500">
+                Total successfully processed refund amount
+              </p>
+
+              <p className="mt-2 text-2xl font-bold tracking-tight text-emerald-700">
+                {summary.totalRefundAmountInRupees > 0
+                  ? new Intl.NumberFormat("en-IN", {
+                      style: "currency",
+                      currency: "INR",
+                      minimumFractionDigits: 2,
+                    }).format(
+                      summary.totalRefundAmountInRupees
+                    )
+                  : formatAmount(
+                      summary.totalRefundAmount,
+                      "INR"
+                    )}
+              </p>
+
+              <p className="mt-1 text-xs text-gray-400">
+                Calculated from successfully processed refund records.
+              </p>
+            </div>
+
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+              <IndianRupee size={23} />
+            </div>
+          </div>
+        </div>
+
+        {/* REFUND RECORDS */}
+
         <section className="overflow-hidden rounded-2xl border border-gray-200/80 bg-white shadow-sm">
 
-          {/* Section heading */}
+          {/* SECTION HEADING */}
+
           <div className="flex flex-col gap-2 border-b border-gray-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-base font-bold text-gray-900">
                 Refund records
               </h2>
+
               <p className="mt-1 text-xs text-gray-400">
                 Search and review refund transactions.
               </p>
             </div>
 
             <span className="w-fit rounded-lg bg-gray-50 px-3 py-1.5 text-xs font-medium text-gray-500">
-              {pagination.total.toLocaleString("en-IN")} records
+              {formatCount(pagination.total)} records
             </span>
           </div>
 
-          {/* Search and filters */}
+          {/* SEARCH AND FILTERS */}
+
           <div className="flex flex-col gap-3 border-b border-gray-100 bg-gray-50/50 p-4 sm:flex-row sm:items-center">
             <div className="relative w-full sm:max-w-md">
               <Search
@@ -427,18 +866,30 @@ export default function AdminRefundsPage() {
                 <option value="refunded">Refunded</option>
                 <option value="failed">Failed</option>
                 <option value="rejected">Rejected</option>
+                <option value="unknown">Unknown</option>
               </select>
             </div>
           </div>
 
-          {/* Error */}
+          {/* ERROR */}
+
           {error && (
             <div className="m-4 flex items-start gap-3 rounded-xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
-              <AlertCircle size={19} className="mt-0.5 shrink-0" />
+              <AlertCircle
+                size={19}
+                className="mt-0.5 shrink-0"
+              />
+
               <div className="flex-1">
-                <p className="font-semibold">Unable to load refunds</p>
-                <p className="mt-1 text-xs leading-5">{error}</p>
+                <p className="font-semibold">
+                  Unable to load refunds
+                </p>
+
+                <p className="mt-1 text-xs leading-5">
+                  {error}
+                </p>
               </div>
+
               <button
                 type="button"
                 onClick={fetchRefunds}
@@ -449,20 +900,30 @@ export default function AdminRefundsPage() {
             </div>
           )}
 
-          {/* Table */}
+          {/* TABLE */}
+
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1050px] text-left text-sm">
-              <thead>
-                <tr className="border-b border-gray-100 bg-white text-[10px] font-bold uppercase tracking-wider text-gray-400">
-                  <th className="px-5 py-4">Refund details</th>
-                  <th className="px-5 py-4">Customer</th>
-                  <th className="px-5 py-4">Booking details</th>
-                  <th className="px-5 py-4">Business</th>
-                  <th className="px-5 py-4">Refund amount</th>
-                  <th className="px-5 py-4">Status</th>
-                  <th className="px-5 py-4">Date</th>
-                </tr>
-              </thead>
+<table className="w-full min-w-[1550px] table-fixed text-left text-sm">
+  <colgroup>
+    <col className="w-[220px]" />
+    <col className="w-[190px]" />
+    <col className="w-[220px]" />
+    <col className="w-[220px]" />
+    <col className="w-[145px]" />
+    <col className="w-[190px]" />
+    <col className="w-[165px]" />
+  </colgroup>             
+  <thead>
+  <tr className="border-b border-gray-100 bg-gray-50/80 text-[10px] font-bold uppercase tracking-wider text-gray-500">
+    <th className="px-4 py-4 text-left align-middle">Refund details</th>
+    <th className="px-4 py-4 text-left align-middle">Customer</th>
+    <th className="px-4 py-4 text-left align-middle">Booking details</th>
+    <th className="px-4 py-4 text-left align-middle">Business / Provider</th>
+    <th className="px-4 py-4 text-left align-middle">Refund amount</th>
+    <th className="px-4 py-4 text-left align-middle">Status / Action</th>
+    <th className="px-4 py-4 text-left align-middle">Refund date</th>
+  </tr>
+</thead>
 
               <tbody className="divide-y divide-gray-100">
                 {loading ? (
@@ -474,105 +935,279 @@ export default function AdminRefundsPage() {
                 ) : refunds.length === 0 ? (
                   <tr>
                     <td colSpan={7}>
-                      <EmptyState search={search} status={status} />
+                      <EmptyState
+                        search={search}
+                        status={status}
+                      />
                     </td>
                   </tr>
                 ) : (
-                  refunds.map((refund, index) => (
-                    <tr
-                      key={`${refund.id}-${index}`}
-                      className="group transition-colors hover:bg-violet-50/30"
-                    >
-                      <td className="px-5 py-4">
-                        <div className="flex items-start gap-3">
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-600">
-                            <RotateCcw size={17} />
-                          </div>
+                  refunds.map((refund, index) => {
+                    const refundStatus =
+                      getRefundStatus(refund);
 
-                          <div className="min-w-0">
-                            <p className="font-semibold text-gray-900">
-                              {refund.refundId}
-                            </p>
-                            <p className="mt-1 max-w-[180px] truncate text-xs text-gray-400">
-                              Payment: {refund.paymentId}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
+                    const canProcess = [
+                      "pending",
+                      "initiated",
+                    ].includes(refundStatus);
 
-                      <td className="px-5 py-4">
-                        <p className="font-semibold text-gray-800">
-                          {refund.customer || "Unknown"}
-                        </p>
-                        {refund.customerEmail && (
-                          <p className="mt-1 flex items-center gap-1.5 text-xs text-gray-400">
-                            <Mail size={12} />
-                            {refund.customerEmail}
+                    const isProcessing =
+                      processingRefundId === refund.refundId;
+
+                    return (
+                      <tr
+                        key={
+                          refund.sourceDocumentId ||
+                          refund._id ||
+                          refund.id ||
+                          refund.refundId ||
+                          index
+                        }
+                        className="group transition-colors hover:bg-violet-50/30"
+                      >
+                        {/* REFUND DETAILS */}
+
+                        <td className="px-5 py-4">
+                          <div className="flex items-start gap-3">
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-600">
+                              <RotateCcw size={17} />
+                            </div>
+
+                            <div className="min-w-0">
+                              <p className="font-semibold text-gray-900">
+                                {refund.refundId || "No refund ID"}
+                              </p>
+
+                              <DetailItem icon={CreditCard}>
+                                Payment: {getPaymentId(refund)}
+                              </DetailItem>
+
+                              <DetailItem icon={CreditCard}>
+                                Order: {getOrderId(refund)}
+                              </DetailItem>
+
+                              {refund.razorpayRefundId && (
+                                <p className="mt-1 max-w-[190px] break-all text-[10px] text-emerald-600">
+                                  Razorpay refund:{" "}
+                                  {refund.razorpayRefundId}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+
+                        {/* CUSTOMER */}
+
+                        <td className="px-5 py-4">
+                          <p className="flex items-center gap-1.5 font-semibold text-gray-800">
+                            <UserRound
+                              size={14}
+                              className="text-gray-400"
+                            />
+                            {getCustomerName(refund)}
                           </p>
-                        )}
-                      </td>
 
-                      <td className="px-5 py-4">
-                        <p className="font-semibold text-gray-800">
-                          {refund.bookingReference || "—"}
-                        </p>
-                        <p className="mt-1 flex items-center gap-1 text-xs text-gray-400">
-                          <CreditCard size={12} />
-                          {refund.orderId || "No order ID"}
-                        </p>
-                      </td>
+                          <DetailItem icon={Mail}>
+                            {getCustomerEmail(refund)}
+                          </DetailItem>
 
-                      <td className="px-5 py-4">
-                        <p className="flex items-center gap-2 font-medium text-gray-800">
-                          <Building2
-                            size={14}
-                            className="shrink-0 text-gray-400"
-                          />
-                          {refund.business || "Unknown"}
-                        </p>
-                        <p className="mt-1 pl-5 text-xs capitalize text-gray-400">
-                          {refund.category || "Unknown"}
-                        </p>
-                      </td>
+                          <DetailItem icon={Phone}>
+                            {getCustomerPhone(refund)}
+                          </DetailItem>
 
-                      <td className="px-5 py-4">
-                        <p className="font-bold text-gray-900">
-                          {formatAmount(
-                            refund.amount,
-                            refund.currency
+                          {getBookingFor(refund) && (
+                            <p className="mt-1 text-xs capitalize text-gray-400">
+                              Booking for: {getBookingFor(refund)}
+                            </p>
                           )}
-                        </p>
-                      </td>
+                        </td>
 
-                      <td className="px-5 py-4">
-                        <StatusBadge status={refund.status} />
-                        {refund.reason && (
-                          <p
-                            title={refund.reason}
-                            className="mt-1.5 max-w-[160px] truncate text-xs text-gray-400"
-                          >
-                            {refund.reason}
+                        {/* BOOKING DETAILS */}
+
+                        <td className="px-5 py-4">
+                          <p className="max-w-[210px] break-all font-semibold text-gray-800">
+                            {refund.bookingReference || "—"}
                           </p>
-                        )}
-                      </td>
 
-                      <td className="px-5 py-4">
-                        <div className="flex items-start gap-2 text-xs text-gray-500">
-                          <CalendarDays
-                            size={14}
-                            className="mt-0.5 shrink-0 text-gray-400"
-                          />
-                          <span>{formatDate(refund.createdAt)}</span>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                          <DetailItem icon={Ticket}>
+                            Token: {getBookingToken(refund)}
+                          </DetailItem>
+
+                          <DetailItem icon={CalendarDays}>
+                            {formatAppointmentDate(
+                              getAppointmentDate(refund)
+                            )}
+                          </DetailItem>
+
+                        {(refund.appointment.slot?.open || refund.appointment.slotOpen || refund.appointment.slot?.close || refund.appointment.slotClose) && (
+  <p className="mt-1 pl-5 text-xs text-gray-400">
+    {refund.appointment.slot?.open || refund.appointment.slotOpen || "—"}
+    {" - "}
+    {refund.appointment.slot?.close || refund.appointment.slotClose || "—"}
+  </p>
+)}
+
+                          {refund.serviceName && (
+                            <p className="mt-1 text-xs font-medium text-gray-500">
+                              {refund.serviceName}
+                            </p>
+                          )}
+
+                          <DetailItem icon={CreditCard}>
+                            Booking ID: {getBookingId(refund)}
+                          </DetailItem>
+                        </td>
+
+                        {/* BUSINESS AND PROVIDER */}
+
+                        <td className="px-5 py-4">
+                          <p className="flex items-center gap-2 font-medium text-gray-800">
+                            <Building2
+                              size={14}
+                              className="shrink-0 text-gray-400"
+                            />
+
+                            {getBusinessName(refund)}
+                          </p>
+
+                          <p className="mt-1 pl-5 text-xs capitalize text-gray-400">
+                            {refund.category || "Unknown"}
+                          </p>
+
+                          <DetailItem icon={Stethoscope}>
+                            {getProviderName(refund)}
+                          </DetailItem>
+
+                          {refund.ownerName && (
+                            <DetailItem icon={BriefcaseBusiness}>
+                              Owner: {refund.ownerName}
+                            </DetailItem>
+                          )}
+
+                          {refund.address && (
+                            <DetailItem icon={MapPin}>
+                              {refund.address}
+                            </DetailItem>
+                          )}
+                        </td>
+
+                        {/* REFUND AMOUNT */}
+
+                        <td className="px-5 py-4">
+                          <p className="font-bold text-gray-900">
+                            {formatAmount(
+                              getRefundAmount(refund),
+                              refund.currency || "INR"
+                            )}
+                          </p>
+
+                          {refund.originalPaymentAmount != null && (
+                            <p className="mt-1 text-xs text-gray-400">
+                              Original:{" "}
+                              {formatAmount(
+                                refund.originalPaymentAmount,
+                                refund.currency || "INR"
+                              )}
+                            </p>
+                          )}
+
+                          {getRefundExpectedDays(refund) && (
+                            <p className="mt-1 max-w-[140px] text-xs text-gray-400">
+                              Expected:{" "}
+                              {getRefundExpectedDays(refund)}
+                            </p>
+                          )}
+                        </td>
+
+                        {/* STATUS AND PROCESS BUTTON */}
+
+                        <td className="px-5 py-4">
+                          <div className="flex flex-col items-start gap-2">
+                            <StatusBadge
+                              status={refundStatus}
+                            />
+
+                            {refund.cancelledBy && (
+                              <p className="text-xs capitalize text-gray-400">
+                                By: {refund.cancelledBy}
+                              </p>
+                            )}
+
+                            {getCancellationReason(refund) && (
+                              <p
+                                title={getCancellationReason(refund)}
+                                className="max-w-[170px] truncate text-xs text-gray-400"
+                              >
+                                {getCancellationReason(refund)}
+                              </p>
+                            )}
+
+                            {canProcess && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleProcessRefund(refund)
+                                }
+                                disabled={
+                                  Boolean(processingRefundId) ||
+                                  !refund.source ||
+                                  !refund.sourceDocumentId ||
+                                  !refund.refundId
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {isProcessing ? (
+                                  <>
+                                    <RefreshCw
+                                      size={13}
+                                      className="animate-spin"
+                                    />
+                                    Processing...
+                                  </>
+                                ) : (
+                                  <>
+                                    <RotateCcw size={13} />
+                                    Process Refund
+                                  </>
+                                )}
+                              </button>
+                            )}
+
+                            {refund.razorpayRefundId && (
+                              <p className="max-w-[170px] break-all text-[10px] text-gray-400">
+                                Razorpay ID:{" "}
+                                {refund.razorpayRefundId}
+                              </p>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* REFUND DATE */}
+
+                        <td className="px-5 py-4">
+                          <div className="flex items-start gap-2 text-xs text-gray-500">
+                            <CalendarDays
+                              size={14}
+                              className="mt-0.5 shrink-0 text-gray-400"
+                            />
+
+                            <span>
+                              {formatDate(
+                                getRefundDate(refund)
+                              )}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
 
-          {/* Pagination */}
+          {/* PAGINATION */}
+
           <div className="flex flex-col gap-3 border-t border-gray-100 bg-gray-50/40 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-gray-500">
               Showing{" "}
@@ -591,7 +1226,9 @@ export default function AdminRefundsPage() {
                 type="button"
                 disabled={page <= 1 || loading}
                 onClick={() =>
-                  setPage((current) => Math.max(1, current - 1))
+                  setPage((current) =>
+                    Math.max(1, current - 1)
+                  )
                 }
                 className="flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition hover:border-violet-200 hover:bg-violet-50 hover:text-violet-700 disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="Previous page"
@@ -600,17 +1237,22 @@ export default function AdminRefundsPage() {
               </button>
 
               <span className="min-w-[90px] text-center text-xs font-semibold text-gray-600">
-                Page {pagination.page} of {pagination.totalPages}
+                Page {pagination.page || page} of{" "}
+                {pagination.totalPages || 1}
               </span>
 
               <button
                 type="button"
                 disabled={
-                  page >= pagination.totalPages || loading
+                  page >= (pagination.totalPages || 1) ||
+                  loading
                 }
                 onClick={() =>
                   setPage((current) =>
-                    Math.min(pagination.totalPages, current + 1)
+                    Math.min(
+                      pagination.totalPages || 1,
+                      current + 1
+                    )
                   )
                 }
                 className="flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition hover:border-violet-200 hover:bg-violet-50 hover:text-violet-700 disabled:cursor-not-allowed disabled:opacity-40"
@@ -622,24 +1264,9 @@ export default function AdminRefundsPage() {
           </div>
         </section>
 
-        {/* Information */}
-        <div className="flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50/70 p-4">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-blue-700">
-            <IndianRupee size={16} />
-          </div>
+        {/* INFORMATION */}
 
-          <div>
-            <p className="text-sm font-semibold text-blue-900">
-              Refund monitoring information
-            </p>
-            <p className="mt-1 text-xs leading-5 text-blue-700">
-              This page displays refund information saved in your
-              database. It does not initiate refunds or confirm
-              Razorpay settlement. Verify refund amounts and statuses
-              against Razorpay before using them for financial reporting.
-            </p>
-          </div>
-        </div>
+       
       </div>
     </div>
   );

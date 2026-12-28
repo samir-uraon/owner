@@ -2,8 +2,8 @@
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { ToastContainer } from "react-toastify";
+import { Toaster } from "react-hot-toast";
 import Providers from "./Providers";
-import EnableNotifications from "@/components/EnableNotification";
  
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -41,7 +41,8 @@ export default function RootLayout({ children }) {
         <Providers>
           <ToastContainer />
            
-          <EnableNotifications/>
+         <Toaster
+  position="bottom-center"/>
           {children}
         </Providers>
       </body>

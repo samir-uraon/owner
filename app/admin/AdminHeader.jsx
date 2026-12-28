@@ -58,7 +58,7 @@ export default function AdminHeader({ onMenuClick }) {
   };
 
   return (
-    <header className="sticky top-0 z-30 flex h-[76px] items-center justify-between border-b border-gray-100 bg-white/95 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-30 flex h-[76px] items-center justify-between border-b shadow-sm border-gray-100 bg-white/95 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
 
       {/* Left */}
       <div className="flex min-w-0 items-center gap-3">
@@ -88,7 +88,7 @@ export default function AdminHeader({ onMenuClick }) {
         <Link
           href="/admin/notifications"
           aria-label="Notifications"
-          className="relative rounded-xl border border-gray-200 p-2.5 text-gray-600 transition hover:bg-gray-50"
+          className="relative rounded-xl border shadow-2xs border-gray-300 p-2.5 text-gray-600 transition hover:bg-gray-50"
         >
           <Bell size={19} />
         </Link>
@@ -98,7 +98,7 @@ export default function AdminHeader({ onMenuClick }) {
           <button
             type="button"
             onClick={() => setProfileOpen(!profileOpen)}
-            className="flex items-center gap-2 rounded-xl border border-gray-100 p-1.5 pr-2 transition hover:bg-gray-50 sm:gap-3 sm:pr-3"
+            className="flex items-center gap-2 rounded-xl border border-gray-300 p-1.5 pr-2 transition hover:bg-gray-50 sm:gap-3 sm:pr-3"
           >
             <div className="flex h-9 w-9 items-center justify-center rounded-full bg-violet-100 text-violet-700">
               <ShieldCheck size={19} />
@@ -121,13 +121,7 @@ export default function AdminHeader({ onMenuClick }) {
 
           {profileOpen && (
             <>
-              <button
-                type="button"
-                aria-label="Close profile menu"
-                className="fixed inset-0 z-40 cursor-default"
-                onClick={() => setProfileOpen(false)}
-              />
-
+             
               <div className="absolute right-0 top-14 z-50 w-64 rounded-2xl border border-gray-100 bg-white p-3 shadow-xl">
                 <div className="border-b border-gray-100 px-3 pb-3">
                   <div className="flex items-center gap-2">

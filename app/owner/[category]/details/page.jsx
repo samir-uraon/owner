@@ -1,13 +1,12 @@
- 
 "use client";
 
 import React, {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useState,
 } from "react";
-import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
@@ -22,57 +21,39 @@ import {
   UserRound,
   LoaderCircle,
   Plus,
-  Navigation,
-  CheckCircle2,
   BriefcaseBusiness,
-  IndianRupee,
   Pencil,
 } from "lucide-react";
+import MapPicker from "@/components/MapPicker";
 
-const MapPicker = dynamic(() => import("@/components/MapPicker"), {
-  ssr: false,
-  loading: () => (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/50 p-4">
-      <div className="flex items-center gap-3 rounded-2xl bg-white px-6 py-5 shadow-xl">
-        <LoaderCircle
-          size={24}
-          className="animate-spin text-indigo-600"
-        />
-        <span className="text-sm font-medium text-slate-600">
-          Loading map...
-        </span>
-      </div>
-    </div>
-  ),
-});
+const DEFAULT_POSITION = {
+  latitude: 22.4534,
+  longitude: 86.9977,
+};
 
 const categories = {
   clinic: {
     title: "Clinic Details",
     description: "Add your clinic information and services.",
     businessLabel: "Clinic Name",
- 
     nextRoute: "/owner/setup/clinic",
   },
   saloon: {
     title: "Salon Details",
     description: "Add your salon information and services.",
     businessLabel: "Salon Name",
-   
     nextRoute: "/owner/setup/saloon",
   },
   "beauty-parlour": {
     title: "Beauty Parlour Details",
     description: "Add your beauty parlour information and services.",
     businessLabel: "Beauty Parlour Name",
- 
     nextRoute: "/owner/setup/beauty-parlour",
   },
   "diagnostic-centre": {
     title: "Diagnostic Centre Details",
     description: "Add your diagnostic centre information and services.",
     businessLabel: "Diagnostic Centre Name",
- 
     nextRoute: "/owner/setup/diagnostic-centre",
   },
 };
@@ -84,6 +65,7 @@ const ALLOWED_IMAGE_TYPES = [
 ];
 
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+
 const ALLOWED_PROOF_TYPES = [
   "application/pdf",
   "image/jpeg",
@@ -92,6 +74,20 @@ const ALLOWED_PROOF_TYPES = [
 ];
 
 const MAX_PROOF_SIZE = 5 * 1024 * 1024;
+
+function isValidPosition(latitude, longitude) {
+  const lat = Number(latitude);
+  const lng = Number(longitude);
+
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
 
 function BusinessDetailsForm() {
   const params = useParams();
@@ -103,6 +99,7 @@ function BusinessDetailsForm() {
     : params?.category;
 
   const category = categories[categoryId];
+
   const ownerName = session?.user?.name || "";
   const role = String(session?.user?.role || "").toLowerCase();
 
@@ -115,18 +112,17 @@ function BusinessDetailsForm() {
     address: "",
     city: "",
     pincode: "",
-   
-    latitude: 22.5726,
-    longitude: 88.3639,
+    latitude: DEFAULT_POSITION.latitude,
+    longitude: DEFAULT_POSITION.longitude,
   });
 
   const [error, setError] = useState("");
+  const [imageError, setImageError] = useState("");
+  const [proofError, setProofError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const [addressSearch, setAddressSearch] = useState("");
-  const [searchingAddress, setSearchingAddress] = useState(false);
-  const [addressMessage, setAddressMessage] = useState("");
-const [locationSelected, setLocationSelected] = useState(false);
+  const [locationSelected, setLocationSelected] = useState(false);
+
   const [businessImage, setBusinessImage] = useState(null);
   const [businessImagePreview, setBusinessImagePreview] = useState("");
 
@@ -135,6 +131,7 @@ const [locationSelected, setLocationSelected] = useState(false);
     !!session?.user &&
     role === "owner";
 
+  // Authentication
   useEffect(() => {
     if (status === "loading") return;
 
@@ -143,6 +140,7 @@ const [locationSelected, setLocationSelected] = useState(false);
     }
   }, [status, role, router]);
 
+  // Update form fields
   const updateField = useCallback((name, value) => {
     setForm((previous) => ({
       ...previous,
@@ -150,19 +148,87 @@ const [locationSelected, setLocationSelected] = useState(false);
     }));
   }, []);
 
+  // Inline validation flags
+  const phoneTrimmed = form.phone.trim();
+  const isPhoneInvalid =
+    phoneTrimmed.length > 0 && !/^[6-9]\d{9}$/.test(phoneTrimmed);
+
+  const pincodeTrimmed = form.pincode.trim();
+  const isPincodeInvalid =
+    pincodeTrimmed.length > 0 && !/^\d{6}$/.test(pincodeTrimmed);
+
+  const hasFieldError =
+    isPhoneInvalid ||
+    isPincodeInvalid ||
+    Boolean(imageError) ||
+    Boolean(proofError);
+
+  const getInputClass = (isInvalid) =>
+    `mt-2 w-full rounded-xl border bg-white px-4 py-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:ring-4 ${
+      isInvalid
+        ? "border-red-500 focus:border-red-500 focus:ring-red-500/10"
+        : "border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/10"
+    }`;
+
+  // Track missing required fields
+  const missingFields = useMemo(() => {
+    const missing = [];
+    if (!ownerName.trim()) missing.push("Owner name");
+    if (!form.businessName.trim()) {
+      missing.push(category?.businessLabel || "Business name");
+    }
+    if (!/^[6-9]\d{9}$/.test(phoneTrimmed)) {
+      missing.push("Valid 10-digit phone");
+    }
+    if (!shopIdentityProof) missing.push("Identity proof");
+    if (!form.address.trim()) missing.push("Full address");
+    if (!form.city.trim()) missing.push("City");
+    if (!/^\d{6}$/.test(pincodeTrimmed)) {
+      missing.push("6-digit PIN code");
+    }
+    if (!locationSelected || !isValidPosition(form.latitude, form.longitude)) {
+      missing.push("Map location");
+    }
+    return missing;
+  }, [
+    ownerName,
+    form.businessName,
+    form.address,
+    form.city,
+    form.latitude,
+    form.longitude,
+    phoneTrimmed,
+    pincodeTrimmed,
+    category,
+    shopIdentityProof,
+    locationSelected,
+  ]);
+
+  const isFormComplete =
+    !!category &&
+    missingFields.length === 0 &&
+    !hasFieldError &&
+    ALLOWED_PROOF_TYPES.includes(shopIdentityProof.type) &&
+    shopIdentityProof.size <= MAX_PROOF_SIZE &&
+    (!businessImage ||
+      (ALLOWED_IMAGE_TYPES.includes(businessImage.type) &&
+        businessImage.size <= MAX_IMAGE_SIZE));
+
+  // Business image upload
   const handleImageChange = useCallback((event) => {
     const file = event.target.files?.[0];
-
     if (!file) return;
 
     if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      setError("Please select a JPG, PNG, or WebP image.");
+      setImageError("Please select a JPG, PNG, or WebP image.");
       event.target.value = "";
       return;
     }
 
     if (file.size > MAX_IMAGE_SIZE) {
-      setError("Image size must not exceed 5 MB.");
+      setImageError(
+        `Image is ${(file.size / (1024 * 1024)).toFixed(2)} MB. Maximum allowed size is 5 MB.`
+      );
       event.target.value = "";
       return;
     }
@@ -173,12 +239,13 @@ const [locationSelected, setLocationSelected] = useState(false);
       if (typeof reader.result === "string") {
         setBusinessImage(file);
         setBusinessImagePreview(reader.result);
+        setImageError("");
         setError("");
       }
     };
 
     reader.onerror = () => {
-      setError("Unable to preview this image. Please try another.");
+      setImageError("Unable to preview this image. Please try another.");
     };
 
     reader.readAsDataURL(file);
@@ -188,166 +255,57 @@ const [locationSelected, setLocationSelected] = useState(false);
   const removeBusinessImage = useCallback(() => {
     setBusinessImage(null);
     setBusinessImagePreview("");
+    setImageError("");
     setError("");
   }, []);
 
-   
-
- 
-
-  const searchAddressOnMap = useCallback(async () => {
-    const query = addressSearch.trim();
-
-    if (!query) {
-      setAddressMessage("Enter an address or nearby landmark.");
-      return;
-    }
-
-    setSearchingAddress(true);
-    setAddressMessage("");
-
-    try {
-      const params = new URLSearchParams({
-        format: "jsonv2",
-        limit: "1",
-        q: query,
-      });
-
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/search?${params.toString()}`,
-        {
-          headers: {
-            Accept: "application/json",
-          },
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Address search failed.");
-      }
-
-      const results = await response.json();
-
-      if (!Array.isArray(results) || results.length === 0) {
-        setAddressMessage(
-          "Address not found. Try including the city or PIN code."
-        );
-        return;
-      }
-
-      const result = results[0];
-      const latitude = Number(result.lat);
-      const longitude = Number(result.lon);
-
-      if (
-        !Number.isFinite(latitude) ||
-        !Number.isFinite(longitude) ||
-        latitude < -90 ||
-        latitude > 90 ||
-        longitude < -180 ||
-        longitude > 180
-      ) {
-        throw new Error("Invalid coordinates returned.");
-      }
-
-      setForm((previous) => ({
-        ...previous,
-        latitude,
-        longitude,
-        address:
-          previous.address || result.display_name || "",
-      }));
-
-      setAddressMessage(
-        "Location found. Open the map to verify the marker."
-      );
-      setError("");
-    } catch {
-      setAddressMessage(
-        "Unable to search this address right now. Select the location directly on the map."
-      );
-    } finally {
-      setSearchingAddress(false);
-    }
-  }, [addressSearch]);
-
-
+  // Shop identity proof upload
   const handleProofChange = useCallback((event) => {
-  const file = event.target.files?.[0];
+    const file = event.target.files?.[0];
+    if (!file) return;
 
-  if (!file) return;
-
-  if (!ALLOWED_PROOF_TYPES.includes(file.type)) {
-    setError("Please upload a PDF, JPG, PNG, or WebP document.");
-    event.target.value = "";
-    return;
-  }
-
-  if (file.size > MAX_PROOF_SIZE) {
-    setError("Shop identity proof must not exceed 5 MB.");
-    event.target.value = "";
-    return;
-  }
-
-  setShopIdentityProof(file);
-  setError("");
-  event.target.value = "";
-}, []);
-
-  const useMyLocation = useCallback(() => {
-    setError("");
-
-    if (!navigator.geolocation) {
-      setError("Location is not supported by this browser.");
+    if (!ALLOWED_PROOF_TYPES.includes(file.type)) {
+      setProofError("Please upload a PDF, JPG, PNG, or WebP document.");
+      event.target.value = "";
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => {
-        setForm((previous) => ({
-          ...previous,
-          latitude: coords.latitude,
-          longitude: coords.longitude,
-        }));
+    if (file.size > MAX_PROOF_SIZE) {
+      setProofError(
+        `File is ${(file.size / (1024 * 1024)).toFixed(2)} MB. Maximum allowed size is 5 MB.`
+      );
+      event.target.value = "";
+      return;
+    }
 
-        setAddressMessage(
-          "Your current location was selected. Open the map to verify the business location."
-        );
-      },
-      (geoError) => {
-        if (geoError.code === 1) {
-          setError(
-            "Location permission denied. Allow location access or select a location on the map."
-          );
-        } else if (geoError.code === 3) {
-          setError(
-            "Location request timed out. Please try again."
-          );
-        } else {
-          setError(
-            "Unable to access your location. Allow location permission or select a location on the map."
-          );
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 10000,
-        maximumAge: 60000,
-      }
-    );
+    setShopIdentityProof(file);
+    setProofError("");
+    setError("");
+    event.target.value = "";
   }, []);
 
-const handleMapChange = useCallback((location) => {
-  setForm((prev) => ({
-    ...prev,
-    latitude: location.latitude,
-    longitude: location.longitude,
-    address: location.address || prev.address,
-  }));
+  // Handle selected map location
+  const handleMapChange = useCallback((selectedLocation) => {
+    const latitude = Number(selectedLocation.latitude);
+    const longitude = Number(selectedLocation.longitude);
 
-  setLocationSelected(true);
-}, []);
+    if (!isValidPosition(latitude, longitude)) {
+      setError("Invalid map coordinates. Please select again.");
+      return;
+    }
 
+    setForm((previous) => ({
+      ...previous,
+      latitude,
+      longitude,
+      address: selectedLocation.address || previous.address,
+    }));
+
+    setLocationSelected(true);
+    setError("");
+  }, []);
+
+  // Submit business details
   const handleSubmit = useCallback(
     async (event) => {
       event.preventDefault();
@@ -384,21 +342,13 @@ const handleMapChange = useCallback((location) => {
       const city = form.city.trim();
       const pincode = form.pincode.trim();
 
-      if (
-        !businessName ||
-        !phone ||
-        !address ||
-        !city ||
-        !pincode
-      ) {
+      if (!businessName || !phone || !address || !city || !pincode) {
         setError("Please complete all required fields.");
         return;
       }
 
       if (!/^[6-9]\d{9}$/.test(phone)) {
-        setError(
-          "Enter a valid 10-digit Indian mobile number."
-        );
+        setError("Enter a valid 10-digit Indian mobile number.");
         return;
       }
 
@@ -407,51 +357,46 @@ const handleMapChange = useCallback((location) => {
         return;
       }
 
-     
-
-    if (
-  !locationSelected ||
-  !Number.isFinite(Number(form.latitude)) ||
-  !Number.isFinite(Number(form.longitude)) ||
-  Number(form.latitude) < -90 ||
-  Number(form.latitude) > 90 ||
-  Number(form.longitude) < -180 ||
-  Number(form.longitude) > 180
-) {
-  setError("Please select your business location on the map.");
-  return;
-}
+      if (
+        !locationSelected ||
+        !isValidPosition(form.latitude, form.longitude)
+      ) {
+        setError("Please select your business location on the map.");
+        return;
+      }
 
       if (businessImage) {
         if (!ALLOWED_IMAGE_TYPES.includes(businessImage.type)) {
-          setError(
-            "Only JPG, PNG, and WebP images are allowed."
-          );
+          setImageError("Only JPG, PNG, and WebP images are allowed.");
           return;
         }
 
         if (businessImage.size > MAX_IMAGE_SIZE) {
-          setError(
-            "Business image must be 5 MB or smaller."
-          );
+          setImageError("Business image must be 5 MB or smaller.");
           return;
         }
       }
 
       if (!shopIdentityProof) {
-  setError("Please upload your shop identity proof.");
-  return;
-}
+        setProofError("Please upload your shop identity proof.");
+        setError("Please upload your shop identity proof.");
+        return;
+      }
 
-if (!ALLOWED_PROOF_TYPES.includes(shopIdentityProof.type)) {
-  setError("Invalid shop identity proof format.");
-  return;
-}
+      if (!ALLOWED_PROOF_TYPES.includes(shopIdentityProof.type)) {
+        setProofError("Invalid shop identity proof format.");
+        return;
+      }
 
-if (shopIdentityProof.size > MAX_PROOF_SIZE) {
-  setError("Shop identity proof must not exceed 5 MB.");
-  return;
-}
+      if (shopIdentityProof.size > MAX_PROOF_SIZE) {
+        setProofError("Shop identity proof must not exceed 5 MB.");
+        return;
+      }
+
+      if (imageError || proofError) {
+        setError("Please fix the file upload errors before continuing.");
+        return;
+      }
 
       setSaving(true);
 
@@ -465,20 +410,19 @@ if (shopIdentityProof.size > MAX_PROOF_SIZE) {
           pincode,
           lat: Number(form.latitude),
           lng: Number(form.longitude),
-        
           category: categoryId,
           categoryName: category.title,
         };
 
         const formData = new FormData();
 
-      formData.append("details", JSON.stringify(details));
+        formData.append("details", JSON.stringify(details));
 
-if (businessImage) {
-  formData.append("businessImage", businessImage);
-}
+        if (businessImage) {
+          formData.append("businessImage", businessImage);
+        }
 
-formData.append("shopIdentityProof", shopIdentityProof);
+        formData.append("shopIdentityProof", shopIdentityProof);
 
         const response = await fetch("/api/owner/business", {
           method: "POST",
@@ -490,15 +434,12 @@ formData.append("shopIdentityProof", shopIdentityProof);
         try {
           result = await response.json();
         } catch {
-          throw new Error(
-            "The server returned an invalid response."
-          );
+          throw new Error("The server returned an invalid response.");
         }
 
         if (!response.ok || !result.success) {
           throw new Error(
-            result.message ||
-              "Unable to save business details."
+            result.message || "Unable to save business details."
           );
         }
 
@@ -514,9 +455,7 @@ formData.append("shopIdentityProof", shopIdentityProof);
 
         router.push(result.nextRoute || category.nextRoute);
       } catch (err) {
-        setError(
-          err.message || "Unable to save business details."
-        );
+        setError(err.message || "Unable to save business details.");
         setSaving(false);
       }
     },
@@ -529,20 +468,18 @@ formData.append("shopIdentityProof", shopIdentityProof);
       isAuthorized,
       status,
       businessImage,
+      shopIdentityProof,
+      imageError,
+      proofError,
+      locationSelected,
       saving,
     ]
   );
 
-  const inputClass =
-    "mt-2 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10";
-
   if (status === "loading" || !session?.user) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50">
-        <LoaderCircle
-          size={32}
-          className="animate-spin text-indigo-600"
-        />
+        <LoaderCircle size={32} className="animate-spin text-indigo-600" />
       </main>
     );
   }
@@ -635,30 +572,27 @@ formData.append("shopIdentityProof", shopIdentityProof);
               <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-500">
                 2
               </span>
-  <span className="h-1 flex-1 rounded-full bg-indigo-200" />
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-500">
+
+              <span className="h-1 flex-1 rounded-full bg-indigo-200" />
+
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-200 text-xs font-bold text-slate-500">
                 3
               </span>
-
             </div>
           </div>
 
-          <form
-            onSubmit={handleSubmit}
-            className="space-y-8 p-6 sm:p-9"
-          >
+          <form onSubmit={handleSubmit} className="space-y-8 p-6 sm:p-9">
+            {/* Basic information */}
             <section>
               <h2 className="mb-4 flex items-center gap-2 text-base font-bold text-slate-900">
-                <BriefcaseBusiness
-                  size={19}
-                  className="text-indigo-600"
-                />
+                <BriefcaseBusiness size={19} className="text-indigo-600" />
                 Basic information
               </h2>
 
               <div className="grid gap-5 sm:grid-cols-2">
                 <label className="text-sm font-medium text-slate-700 sm:col-span-2">
                   {category.businessLabel} *
+
                   <div className="relative">
                     <Building2
                       size={18}
@@ -666,7 +600,7 @@ formData.append("shopIdentityProof", shopIdentityProof);
                     />
 
                     <input
-                      className={`${inputClass} pl-10`}
+                      className={`${getInputClass(false)} pl-10`}
                       placeholder={`Enter ${category.businessLabel.toLowerCase()}`}
                       value={form.businessName}
                       onChange={(e) =>
@@ -681,6 +615,7 @@ formData.append("shopIdentityProof", shopIdentityProof);
 
                 <label className="text-sm font-medium text-slate-700">
                   Owner name *
+
                   <div className="relative">
                     <UserRound
                       size={18}
@@ -688,7 +623,7 @@ formData.append("shopIdentityProof", shopIdentityProof);
                     />
 
                     <input
-                      className={`${inputClass} pl-10`}
+                      className={`${getInputClass(false)} pl-10`}
                       placeholder="Full name"
                       value={ownerName}
                       readOnly
@@ -699,33 +634,41 @@ formData.append("shopIdentityProof", shopIdentityProof);
 
                 <label className="text-sm font-medium text-slate-700">
                   Contact number *
+
                   <div className="relative">
                     <Phone
                       size={18}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                      className={`absolute left-3.5 top-1/2 -translate-y-1/2 ${
+                        isPhoneInvalid ? "text-red-500" : "text-slate-400"
+                      }`}
                     />
 
                     <input
-                      className={`${inputClass} pl-10`}
+                      className={`${getInputClass(isPhoneInvalid)} pl-10`}
                       placeholder="10-digit mobile number"
                       type="tel"
                       inputMode="numeric"
                       autoComplete="tel-national"
-                      maxLength={10}
                       value={form.phone}
                       onChange={(e) =>
-                        updateField(
-                          "phone",
-                          e.target.value.replace(/\D/g, "").slice(0, 10)
-                        )
+                        updateField("phone", e.target.value.replace(/\D/g, ""))
                       }
                       required
                     />
                   </div>
+
+                  {isPhoneInvalid && (
+                    <p className="mt-1.5 text-xs font-medium text-red-600">
+                      {phoneTrimmed.length !== 10
+                        ? "Mobile number must be exactly 10 digits."
+                        : "Enter a valid Indian mobile number starting with 6–9."}
+                    </p>
+                  )}
                 </label>
               </div>
             </section>
 
+            {/* Business image */}
             <section>
               <h2 className="mb-2 text-base font-bold text-slate-900">
                 Business image
@@ -735,12 +678,15 @@ formData.append("shopIdentityProof", shopIdentityProof);
               </h2>
 
               <p className="mb-4 text-sm text-slate-500">
-                Upload a photo of your business. JPG, PNG or WebP,
-                up to 5 MB.
+                Upload a photo of your business. JPG, PNG or WebP, up to 5 MB.
               </p>
 
               {businessImagePreview ? (
-                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                <div
+                  className={`overflow-hidden rounded-2xl border bg-white ${
+                    imageError ? "border-red-500" : "border-slate-200"
+                  }`}
+                >
                   <div className="relative flex min-h-48 w-full items-center justify-center bg-slate-100 p-3 sm:p-5">
                     <img
                       src={businessImagePreview}
@@ -794,8 +740,20 @@ formData.append("shopIdentityProof", shopIdentityProof);
                   </div>
                 </div>
               ) : (
-                <label className="group flex min-h-52 w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-8 text-center transition hover:border-indigo-400 hover:bg-indigo-50/50">
-                  <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-600 transition group-hover:scale-105">
+                <label
+                  className={`group flex min-h-52 w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-8 text-center transition ${
+                    imageError
+                      ? "border-red-500 bg-red-50/60 hover:bg-red-50"
+                      : "border-slate-300 bg-slate-50 hover:border-indigo-400 hover:bg-indigo-50/50"
+                  }`}
+                >
+                  <div
+                    className={`mb-4 flex h-14 w-14 items-center justify-center rounded-2xl transition group-hover:scale-105 ${
+                      imageError
+                        ? "bg-red-100 text-red-600"
+                        : "bg-indigo-100 text-indigo-600"
+                    }`}
+                  >
                     <ImagePlus size={27} />
                   </div>
 
@@ -819,76 +777,105 @@ formData.append("shopIdentityProof", shopIdentityProof);
                   />
                 </label>
               )}
+
+              {imageError && (
+                <p className="mt-2 text-xs font-medium text-red-600">
+                  {imageError}
+                </p>
+              )}
             </section>
 
- 
-<section>
-  <h2 className="mb-2 text-base font-bold text-slate-900">
-    Business Identity Proof
-    <span className="ml-2 text-sm font-normal text-red-500">
-      *
-    </span>
-  </h2>
+            {/* Identity proof */}
+            <section>
+              <h2 className="mb-2 text-base font-bold text-slate-900">
+                Business Identity Proof
+                <span className="ml-2 text-sm font-normal text-red-500">
+                  *
+                </span>
+              </h2>
 
-  <p className="mb-4 text-sm text-slate-500">
-    Upload a shop registration certificate, trade licence,
-    or other valid business identity document.
-  </p>
+              <p className="mb-4 text-sm text-slate-500">
+                Upload a shop registration certificate, trade licence, or other
+                valid business identity document.
+              </p>
 
-  <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-5">
-    {shopIdentityProof ? (
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
-            <BriefcaseBusiness size={21} />
-          </div>
+              <div
+                className={`rounded-2xl border-2 border-dashed p-5 ${
+                  proofError
+                    ? "border-red-500 bg-red-50/60"
+                    : "border-slate-300 bg-slate-50"
+                }`}
+              >
+                {shopIdentityProof ? (
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
+                        <BriefcaseBusiness size={21} />
+                      </div>
 
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-800">
-              {shopIdentityProof.name}
-            </p>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-800">
+                          {shopIdentityProof.name}
+                        </p>
 
-            <p className="mt-1 text-xs text-slate-500">
-              {(shopIdentityProof.size / (1024 * 1024)).toFixed(2)} MB
-            </p>
-          </div>
-        </div>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {(shopIdentityProof.size / (1024 * 1024)).toFixed(2)}{" "}
+                          MB
+                        </p>
+                      </div>
+                    </div>
 
-        <button
-          type="button"
-          onClick={() => setShopIdentityProof(null)}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
-        >
-          <X size={16} />
-          Remove
-        </button>
-      </div>
-    ) : (
-      <label className="flex cursor-pointer flex-col items-center text-center">
-        <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-600">
-          <Plus size={26} />
-        </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShopIdentityProof(null);
+                        setProofError("");
+                        setError("");
+                      }}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
+                    >
+                      <X size={16} />
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex cursor-pointer flex-col items-center text-center">
+                    <div
+                      className={`mb-3 flex h-14 w-14 items-center justify-center rounded-2xl ${
+                        proofError
+                          ? "bg-red-100 text-red-600"
+                          : "bg-indigo-100 text-indigo-600"
+                      }`}
+                    >
+                      <Plus size={26} />
+                    </div>
 
-        <p className="text-sm font-semibold text-slate-800">
-          Upload shop identity proof
-        </p>
+                    <p className="text-sm font-semibold text-slate-800">
+                      Upload shop identity proof
+                    </p>
 
-        <p className="mt-2 text-xs text-slate-500">
-          PDF, JPG, PNG or WebP · Maximum 5 MB
-        </p>
+                    <p className="mt-2 text-xs text-slate-500">
+                      PDF, JPG, PNG or WebP · Maximum 5 MB
+                    </p>
 
-        <input
-          type="file"
-          accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
-          className="hidden"
-          onChange={handleProofChange}
-        />
-      </label>
-    )}
-  </div>
-</section>
+                    <input
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={handleProofChange}
+                    />
+                  </label>
+                )}
+              </div>
 
+              {proofError && (
+                <p className="mt-2 text-xs font-medium text-red-600">
+                  {proofError}
+                </p>
+              )}
+            </section>
 
+            {/* Business address */}
             <section>
               <h2 className="mb-4 flex items-center gap-2 text-base font-bold text-slate-900">
                 <MapPin size={19} className="text-indigo-600" />
@@ -897,6 +884,7 @@ formData.append("shopIdentityProof", shopIdentityProof);
 
               <label className="text-sm font-medium text-slate-700">
                 Full address *
+
                 <div className="relative">
                   <MapPin
                     size={18}
@@ -904,12 +892,10 @@ formData.append("shopIdentityProof", shopIdentityProof);
                   />
 
                   <textarea
-                    className={`${inputClass} min-h-24 resize-y pl-10`}
+                    className={`${getInputClass(false)} min-h-24 resize-y pl-10`}
                     placeholder="Building, street, area"
                     value={form.address}
-                    onChange={(e) =>
-                      updateField("address", e.target.value)
-                    }
+                    onChange={(e) => updateField("address", e.target.value)}
                     autoComplete="street-address"
                     maxLength={500}
                     required
@@ -920,13 +906,12 @@ formData.append("shopIdentityProof", shopIdentityProof);
               <div className="mt-4 grid gap-5 sm:grid-cols-2">
                 <label className="text-sm font-medium text-slate-700">
                   City *
+
                   <input
-                    className={inputClass}
+                    className={getInputClass(false)}
                     placeholder="Enter city"
                     value={form.city}
-                    onChange={(e) =>
-                      updateField("city", e.target.value)
-                    }
+                    onChange={(e) => updateField("city", e.target.value)}
                     autoComplete="address-level2"
                     maxLength={100}
                     required
@@ -935,83 +920,84 @@ formData.append("shopIdentityProof", shopIdentityProof);
 
                 <label className="text-sm font-medium text-slate-700">
                   PIN code *
+
                   <input
-                    className={inputClass}
+                    className={getInputClass(isPincodeInvalid)}
                     placeholder="6-digit PIN code"
                     inputMode="numeric"
                     autoComplete="postal-code"
-                    maxLength={6}
                     value={form.pincode}
                     onChange={(e) =>
-                      updateField(
-                        "pincode",
-                        e.target.value.replace(/\D/g, "").slice(0, 6)
-                      )
+                      updateField("pincode", e.target.value.replace(/\D/g, ""))
                     }
                     required
                   />
+
+                  {isPincodeInvalid && (
+                    <p className="mt-1.5 text-xs font-medium text-red-600">
+                      PIN code must be exactly 6 digits.
+                    </p>
+                  )}
                 </label>
               </div>
             </section>
 
-           
-
+            {/* Map location */}
             <section>
-              <div className="mb-4">
-                <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-                  <MapPinned
-                    size={19}
-                    className="text-indigo-600"
-                  />
-                  Pin your business on the map
-                </h2>
+              <h2 className="mb-4 flex items-center gap-2 text-base font-bold text-slate-900">
+                <MapPinned size={19} className="text-indigo-600" />
+                Pin your business on the map
+              </h2>
 
-            
+              <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                      <MapPin size={21} />
+                    </div>
+
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900">
+                        Selected business location
+                      </p>
+
+                      <p className="mt-1 break-all font-mono text-xs text-slate-500">
+                        {Number(form.latitude).toFixed(6)},{" "}
+                        {Number(form.longitude).toFixed(6)}
+                      </p>
+
+                      <p className="mt-1 text-xs text-slate-500">
+                        {locationSelected
+                          ? form.address || "Location selected on map."
+                          : "Default location: Jhargram, West Bengal. Select your actual business location."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setShowMapPicker(true);
+                    }}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.99]"
+                  >
+                    <Pencil size={17} />
+                    Select on map
+                  </button>
+                </div>
               </div>
-
-            
-
-          
-<div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4">
-  <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-    <div className="flex min-w-0 items-start gap-3">
-      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-        <MapPin size={21} />
-      </div>
-
-      <div className="min-w-0">
-        <p className="text-sm font-semibold text-slate-900">
-          Selected business location
-        </p>
-
-        <p className="mt-1 break-all font-mono text-xs text-slate-500">
-          {Number(form.latitude).toFixed(6)},{" "}
-          {Number(form.longitude).toFixed(6)}
-        </p>
-
-        <p className="mt-1 text-xs text-slate-500">
-          {locationSelected
-            ? form.address || "Location selected on map."
-            : "Default location: Kolkata, West Bengal. Select your business location."}
-        </p>
-      </div>
-    </div>
-
-    <button
-      type="button"
-      onClick={() => {
-        setError("");
-        setShowMapPicker(true);
-      }}
-      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.99]"
-    >
-      <Pencil size={17} />
-      Select on map
-    </button>
-  </div>
-</div>
             </section>
 
+            {/* Missing fields hint */}
+            {missingFields.length > 0 && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+                <span className="font-semibold">Still needed:</span>{" "}
+                {missingFields.join(", ")}
+              </p>
+            )}
+
+            {/* Error */}
             {error && (
               <p
                 role="alert"
@@ -1021,6 +1007,7 @@ formData.append("shopIdentityProof", shopIdentityProof);
               </p>
             )}
 
+            {/* Actions */}
             <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-6 sm:flex-row sm:justify-between">
               <button
                 type="button"
@@ -1034,15 +1021,18 @@ formData.append("shopIdentityProof", shopIdentityProof);
 
               <button
                 type="submit"
-                disabled={saving || status === "loading"}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={saving || status === "loading"||!isFormComplete}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                  hasFieldError
+                    ? "bg-red-600 text-white shadow-lg shadow-red-600/20 hover:bg-red-700"
+                    : isFormComplete
+                    ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/20 hover:bg-indigo-700"
+                    : "bg-slate-400 text-slate-700  cursor-not-allowed"
+                }`}
               >
                 {saving ? (
                   <>
-                    <LoaderCircle
-                      size={18}
-                      className="animate-spin"
-                    />
+                    <LoaderCircle size={18} className="animate-spin" />
                     Saving details...
                   </>
                 ) : (
@@ -1055,13 +1045,14 @@ formData.append("shopIdentityProof", shopIdentityProof);
             </div>
 
             <p className="text-center text-xs text-slate-400">
-              Your business details will be saved before continuing
-              to the next setup step.
+              Your business details will be saved before continuing to the next
+              setup step.
             </p>
           </form>
         </div>
       </div>
 
+      {/* Map picker */}
       {showMapPicker && (
         <MapPicker
           key="business-location-picker"
@@ -1070,11 +1061,6 @@ formData.append("shopIdentityProof", shopIdentityProof);
             longitude: form.longitude,
             address: form.address,
           }}
-          initialPosition={{
-            latitude: form.latitude,
-            longitude: form.longitude,
-          }}
-          initialAddress={form.address}
           onChange={handleMapChange}
           onClose={() => setShowMapPicker(false)}
         />
@@ -1088,10 +1074,7 @@ export default function BusinessDetailsPage() {
     <Suspense
       fallback={
         <main className="flex min-h-screen items-center justify-center bg-slate-50">
-          <LoaderCircle
-            size={32}
-            className="animate-spin text-indigo-600"
-          />
+          <LoaderCircle size={32} className="animate-spin text-indigo-600" />
         </main>
       }
     >

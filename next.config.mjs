@@ -1,15 +1,14 @@
-/** @type {import('next').NextConfig} */
 const nextConfig = {
-  /* config options here */
+  cacheComponents: true,
+
   experimental: {
     agentFeedback: true,
   },
- 
- 
+
   reactCompiler: true,
 
-  allowedDevOrigins: ['172.18.1.120'],
-  
+  allowedDevOrigins: ["172.18.1.120"],
+
   turbopack: {
     rules: {
       "*.css": {

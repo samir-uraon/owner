@@ -83,6 +83,7 @@ export default function BusinessCategorySelector() {
   const [error, setError] = useState("");
   const [navigating, setNavigating] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [checkingConfiguration, setCheckingConfiguration] = useState(true);
 
   const role = String(session?.user?.role || "").toLowerCase();
 
@@ -91,13 +92,58 @@ export default function BusinessCategorySelector() {
     !!session?.user &&
     role === "owner";
 
-  useEffect(() => {
-    if (status === "loading") return;
+useEffect(() => {
+  if (status === "loading") return;
 
-    if (status === "unauthenticated" || role !== "owner") {
-      router.replace("/signin");
+  if (status === "unauthenticated" || role !== "owner") {
+    router.replace("/signin");
+    return;
+  }
+
+  let active = true;
+
+  const checkConfiguration = async () => {
+    try {
+      setCheckingConfiguration(true);
+
+      const response = await fetch(
+        "/api/owner/configuration-status",
+        {
+          method: "GET",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+          },
+        }
+      );
+
+      const data = await response.json();
+
+      if (!active) return;
+
+      if (!response.ok || data.isConfigured !== true) {
+        router.replace("/");
+        return;
+      }
+    } catch (error) {
+      console.error("Configuration check failed:", error);
+
+      if (active) {
+        router.replace("/");
+      }
+    } finally {
+      if (active) {
+        setCheckingConfiguration(false);
+      }
     }
-  }, [status, role, router]);
+  };
+
+  checkConfiguration();
+
+  return () => {
+    active = false;
+  };
+}, [status, role, router]);
 
   // Reset transient navigation state when the page becomes active again.
   useEffect(() => {
@@ -170,7 +216,11 @@ const handleContinue = useCallback(() => {
     }
   };
 
-  if (status === "loading" || !isAuthorized) {
+if (
+  status === "loading" ||
+  !isAuthorized ||
+  checkingConfiguration
+) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <div className="flex flex-col items-center gap-3">
@@ -187,7 +237,7 @@ const handleContinue = useCallback(() => {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 font-sans">
+    <div className="flex min-h-screen flex-col bg-slate-100 font-sans">
     <header className="relative z-50 mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
 
   {/* LEFT: BACK BUTTON */}
@@ -215,54 +265,48 @@ const handleContinue = useCallback(() => {
     <div className="relative">
 
       {/* PROFILE BUTTON */}
-      <button
-        type="button"
-        onClick={() => setIsProfileOpen((prev) => !prev)}
-        className={`group flex items-center gap-2 rounded-full border p-1 pr-3 transition-all duration-300 ${
-          isProfileOpen
-            ? "border-indigo-200 bg-indigo-50 shadow-md shadow-indigo-100"
-            : "border-slate-200 bg-white shadow-sm hover:border-indigo-200 hover:bg-indigo-50/70 hover:shadow-md"
-        }`}
-        aria-expanded={isProfileOpen}
-        aria-haspopup="true"
-        aria-label="Open profile menu"
-      >
-        {/* GOOGLE PROFILE IMAGE */}
-        <div className="relative flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-500 to-blue-500 p-[2px] shadow-md shadow-indigo-500/20 transition-transform duration-300 group-hover:scale-105">
-          <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-sm font-bold text-indigo-600">
-            {session?.user?.image ? (
-              <img
-                src={session.user.image}
-                alt={userName || "Profile"}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              initials
-            )}
-          </div>
-        </div>
+    <button
+    type="button"
+    onClick={() => setIsProfileOpen((previous) => !previous)}
+    className={`group flex h-10 items-center gap-2 rounded-full border p-1 pr-2.5 transition-all duration-200 ${
+      isProfileOpen
+        ? "border-indigo-300 bg-indigo-200 shadow-sm"
+        : "border-slate-200 bg-indigo-200 shadow-sm hover:border-indigo-300 hover:bg-indigo-300"
+    }`}
+    aria-expanded={isProfileOpen}
+    aria-haspopup="true"
+    aria-label="Open account menu"
+  >
+    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 p-[2px]">
+      <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-indigo-600">
+        {session?.user?.image ? (
+          <img
+            src={session.user.image}
+            alt={userName || "Profile"}
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          initials
+        )}
+      </span>
+    </span>
 
-        <ChevronDown
-          size={16}
-          className={`text-slate-500 transition-transform duration-300 ${
-            isProfileOpen ? "rotate-180 text-indigo-600" : ""
-          }`}
-        />
-      </button>
+    <ChevronDown
+      size={15}
+      className={`text-slate-500 transition-transform duration-200 ${
+        isProfileOpen ? "rotate-180 text-indigo-600" : ""
+      }`}
+    />
+  </button>
 
       {/* PROFILE DROPDOWN */}
       {isProfileOpen && (
         <>
           {/* OUTSIDE CLICK */}
-          <button
-            type="button"
-            className="fixed inset-0 z-40 cursor-default"
-            aria-label="Close account menu"
-            onClick={() => setIsProfileOpen(false)}
-          />
+        
 
-          <div className="absolute right-0 z-50 mt-3 w-[min(19rem,calc(100vw-1.5rem))] origin-top-right overflow-hidden rounded-2xl border border-slate-200/80 bg-white/95 p-2 shadow-xl shadow-slate-900/10 backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="absolute right-0 z-50 mt-3 w-[min(19rem,calc(100vw-1.5rem))] origin-top-right overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-2 shadow-xl shadow-slate-900/10 backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-200">
 
             {/* PROFILE DETAILS */}
             <div className="relative overflow-hidden rounded-xl bg-gradient-to-br from-indigo-50 via-white to-violet-50 p-4">
