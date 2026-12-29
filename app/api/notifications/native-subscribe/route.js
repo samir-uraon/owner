@@ -1,47 +1,155 @@
-
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { ObjectId } from "mongodb";
 
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
+import { getAdminSession } from "@/lib/admin-auth";
 import clientPromise from "@/lib/mongodb";
 
-export const runtime = "nodejs";
-export const revalidate = 0;
+ 
+
+const DATABASE_NAME = "rahul";
 
 const ROLE_COLLECTIONS = {
+  owner: "owners",
   user: "users",
   doctor: "team",
   staff: "team",
 };
 
+async function getNativeAccount() {
+  // 1. Check Admin session first
+  const adminSession = await getAdminSession();
+
+  if (adminSession) {
+    const email = String(
+      adminSession?.user?.email || adminSession?.email || ""
+    )
+      .trim()
+      .toLowerCase();
+
+    if (!email) {
+      return {
+        error: "Admin email not found in session",
+        status: 400,
+      };
+    }
+
+    return {
+      role: "admin",
+      email,
+      collectionName: "adminNotifications",
+      accountFilter: { email },
+    };
+  }
+
+  // 2. Otherwise check NextAuth user/owner/doctor/staff session
+  const session = await getServerSession(authOptions);
+
+  if (!session?.user) {
+    return { error: "Unauthorized", status: 401 };
+  }
+
+  const role = String(session.user.role || "")
+    .toLowerCase()
+    .trim();
+  const collectionName = ROLE_COLLECTIONS[role];
+
+  if (!collectionName) {
+    return { error: "Role not authorized", status: 403 };
+  }
+
+  const userId = String(session.user.id || session.user._id || "").trim();
+
+  if (!userId || !ObjectId.isValid(userId)) {
+    return { error: "Invalid account ID", status: 400 };
+  }
+
+  return {
+    role,
+    email: "",
+    collectionName,
+    accountFilter: { _id: new ObjectId(userId) },
+  };
+}
+
+// ============================================
+// GET: CHECK SAVED NATIVE PUSH STATUS
+// ============================================
+
+export async function GET() {
+  try {
+    const auth = await getNativeAccount();
+
+    if (auth.error) {
+      return NextResponse.json(
+        { success: false, enabled: false, message: auth.error },
+        { status: auth.status }
+      );
+    }
+
+    const client = await clientPromise;
+    const db = client.db(DATABASE_NAME);
+    const account = await db
+      .collection(auth.collectionName)
+      .findOne(auth.accountFilter, {
+        projection: {
+          expoPushEnabled: 1,
+          expoPushTokens: 1,
+        },
+      });
+
+    if (!account) {
+      if (auth.role === "admin") {
+        return NextResponse.json({
+          success: true,
+          enabled: false,
+          role: "admin",
+        });
+      }
+
+      return NextResponse.json(
+        { success: false, enabled: false, message: "Account not found" },
+        { status: 404 }
+      );
+    }
+
+    const enabled =
+      account.expoPushEnabled === true &&
+      Array.isArray(account.expoPushTokens) &&
+      account.expoPushTokens.length > 0;
+
+    return NextResponse.json({
+      success: true,
+      enabled,
+      role: auth.role,
+    });
+  } catch (error) {
+    console.error("Native push status error:", error);
+
+    return NextResponse.json(
+      {
+        success: false,
+        enabled: false,
+        message: "Unable to check native push status",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+// ============================================
+// POST: SAVE NATIVE EXPO PUSH TOKEN
+// ============================================
+
 export async function POST(request) {
   try {
-    const session = await getServerSession(authOptions);
+    const auth = await getNativeAccount();
 
-    if (!session?.user) {
+    if (auth.error) {
       return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 }
-      );
-    }
-
-    const role = session.user.role;
-    const collectionName = ROLE_COLLECTIONS[role];
-
-    if (!collectionName) {
-      return NextResponse.json(
-        { success: false, message: "Role not authorized" },
-        { status: 403 }
-      );
-    }
-
-    const userId = session.user.id || session.user._id;
-
-    if (!userId || !ObjectId.isValid(String(userId))) {
-      return NextResponse.json(
-        { success: false, message: "Invalid account ID" },
-        { status: 400 }
+        { success: false, enabled: false, message: auth.error },
+        { status: auth.status }
       );
     }
 
@@ -53,51 +161,93 @@ export async function POST(request) {
       !/^(Expo(nent)?PushToken)\[[^\]]+\]$/.test(token)
     ) {
       return NextResponse.json(
-        { success: false, message: "Invalid Expo push token" },
+        {
+          success: false,
+          enabled: false,
+          message: "Invalid Expo push token",
+        },
         { status: 400 }
       );
     }
 
     const client = await clientPromise;
-    const db = client.db("rahul");
-    const collection = db.collection(collectionName);
+    const db = client.db(DATABASE_NAME);
+    const collection = db.collection(auth.collectionName);
+    const now = new Date();
 
-    const accountFilter = {
-      _id: new ObjectId(String(userId)),
-    };
+    if (auth.role === "admin") {
+      // Remove duplicate token if it already exists
+      await collection.updateOne(auth.accountFilter, {
+        $pull: {
+          expoPushTokens: { token },
+        },
+      });
+
+      await collection.updateOne(
+        auth.accountFilter,
+        {
+          $push: {
+            expoPushTokens: {
+              token,
+              platform: "expo",
+              updatedAt: now,
+            },
+          },
+          $set: {
+            email: auth.email,
+            role: "admin",
+            expoPushEnabled: true,
+            expoPushUpdatedAt: now,
+            updatedAt: now,
+          },
+          $setOnInsert: {
+            createdAt: now,
+          },
+        },
+        { upsert: true }
+      );
+
+      return NextResponse.json({
+        success: true,
+        enabled: true,
+        message: "Admin mobile notifications enabled successfully",
+        role: "admin",
+      });
+    }
 
     // Avoid storing duplicate tokens for the same account.
-    await collection.updateOne(accountFilter, {
+    await collection.updateOne(auth.accountFilter, {
       $pull: {
         expoPushTokens: { token },
       },
     });
 
-    const result = await collection.updateOne(accountFilter, {
+    const result = await collection.updateOne(auth.accountFilter, {
       $push: {
         expoPushTokens: {
           token,
           platform: "expo",
-          updatedAt: new Date(),
+          updatedAt: now,
         },
       },
       $set: {
         expoPushEnabled: true,
-        expoPushUpdatedAt: new Date(),
+        expoPushUpdatedAt: now,
       },
     });
 
     if (!result.matchedCount) {
       return NextResponse.json(
-        { success: false, message: "Account not found" },
+        { success: false, enabled: false, message: "Account not found" },
         { status: 404 }
       );
     }
 
     return NextResponse.json({
       success: true,
+      enabled: true,
       message: "Native push token saved successfully",
-      role,
+      role: auth.role,
     });
   } catch (error) {
     console.error("Native push subscription error:", error);
@@ -105,6 +255,7 @@ export async function POST(request) {
     return NextResponse.json(
       {
         success: false,
+        enabled: false,
         message: "Unable to save native push token",
       },
       { status: 500 }
@@ -112,86 +263,94 @@ export async function POST(request) {
   }
 }
 
+// ============================================
+// DELETE: REMOVE NATIVE EXPO PUSH TOKEN
+// ============================================
+
 export async function DELETE(request) {
   try {
-    const session = await getServerSession(authOptions);
+    const auth = await getNativeAccount();
 
-    if (!session?.user) {
+    if (auth.error) {
       return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 }
+        { success: false, enabled: false, message: auth.error },
+        { status: auth.status }
       );
     }
 
-    const collectionName = ROLE_COLLECTIONS[session.user.role];
-    const userId = session.user.id || session.user._id;
-
-    if (!collectionName || !userId || !ObjectId.isValid(String(userId))) {
-      return NextResponse.json(
-        { success: false, message: "Invalid account" },
-        { status: 400 }
-      );
-    }
-
-    const { token } = await request.json();
-
-    if (typeof token !== "string" || !token) {
-      return NextResponse.json(
-        { success: false, message: "Token is required" },
-        { status: 400 }
-      );
-    }
+    const body = await request.json().catch(() => ({}));
+    const token = typeof body?.token === "string" ? body.token.trim() : "";
 
     const client = await clientPromise;
-    const db = client.db("rahul");
-    const collection = db.collection(collectionName);
+    const db = client.db(DATABASE_NAME);
+    const collection = db.collection(auth.collectionName);
+    const now = new Date();
 
-    const accountFilter = {
-      _id: new ObjectId(String(userId)),
-    };
-
-    const result = await collection.updateOne(
-      accountFilter,
-      {
-        $pull: {
-          expoPushTokens: { token },
+    // If no token is provided, disable all native tokens for this account.
+    if (!token) {
+      const result = await collection.updateOne(auth.accountFilter, {
+        $set: {
+          expoPushTokens: [],
+          expoPushEnabled: false,
+          expoPushUpdatedAt: now,
+          ...(auth.role === "admin" ? { updatedAt: now } : {}),
         },
-      }
-    );
+      });
 
-    if (!result.matchedCount) {
+      if (!result.matchedCount && auth.role !== "admin") {
+        return NextResponse.json(
+          { success: false, enabled: false, message: "Account not found" },
+          { status: 404 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        enabled: false,
+        expoPushEnabled: false,
+        message: "Native push notifications disabled successfully",
+        role: auth.role,
+      });
+    }
+
+    const result = await collection.updateOne(auth.accountFilter, {
+      $pull: {
+        expoPushTokens: { token },
+      },
+    });
+
+    if (!result.matchedCount && auth.role !== "admin") {
       return NextResponse.json(
-        { success: false, message: "Account not found" },
+        { success: false, enabled: false, message: "Account not found" },
         { status: 404 }
       );
     }
 
     // Check whether any Expo tokens remain.
-    const account = await collection.findOne(
-      accountFilter,
-      {
-        projection: {
-          expoPushTokens: 1,
-        },
-      }
-    );
+    const account = await collection.findOne(auth.accountFilter, {
+      projection: {
+        expoPushTokens: 1,
+      },
+    });
 
-    const hasTokens = account?.expoPushTokens?.length > 0;
+    const hasTokens =
+      Array.isArray(account?.expoPushTokens) &&
+      account.expoPushTokens.length > 0;
 
-    await collection.updateOne(
-      accountFilter,
-      {
-        $set: {
-          expoPushEnabled: hasTokens,
-          expoPushUpdatedAt: new Date(),
-        },
-      }
-    );
+    await collection.updateOne(auth.accountFilter, {
+      $set: {
+        expoPushEnabled: hasTokens,
+        expoPushUpdatedAt: now,
+        ...(auth.role === "admin" ? { updatedAt: now } : {}),
+      },
+    });
 
     return NextResponse.json({
       success: true,
-      message: "Native push token removed successfully",
+      enabled: hasTokens,
       expoPushEnabled: hasTokens,
+      message: "Native push token removed successfully",
+      role: auth.role,
     });
   } catch (error) {
     console.error("Native push unsubscribe error:", error);
@@ -199,6 +358,7 @@ export async function DELETE(request) {
     return NextResponse.json(
       {
         success: false,
+        enabled: false,
         message: "Unable to remove native push token",
       },
       { status: 500 }

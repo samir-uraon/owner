@@ -162,15 +162,13 @@ function BusinessValue({ value, fieldName = "" }) {
 
   const isImageUrl =
     isUrl &&
-    (
-      imageField ||
+    (imageField ||
       /\.(jpg|jpeg|png|gif|webp|avif|svg|bmp)(\?.*)?(#.*)?$/i.test(
         value.trim()
       ) ||
       /[?&](format|fm)=(jpg|jpeg|png|gif|webp|avif)/i.test(
         value.trim()
-      )
-    );
+      ));
 
   if (isImageUrl) {
     return (
@@ -487,6 +485,7 @@ export default function AdminOwnersPage() {
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [showStatusConfirmation, setShowStatusConfirmation] =
     useState(false);
+  const [statusTargetOwner, setStatusTargetOwner] = useState(null);
 
   // PAYMENT DETAILS VISIBILITY
 
@@ -631,9 +630,10 @@ export default function AdminOwnersPage() {
   // ==========================================
 
   async function handleOwnerStatusChange() {
-    if (statusUpdating || !selectedOwner) return;
+    const targetOwner = statusTargetOwner || selectedOwner;
+    if (statusUpdating || !targetOwner) return;
 
-    const accountId = selectedOwner?._id || selectedOwner?.id;
+    const accountId = targetOwner?._id || targetOwner?.id;
 
     if (
       !accountId ||
@@ -644,8 +644,7 @@ export default function AdminOwnersPage() {
     }
 
     // Missing isActive means Active.
-    const currentlyActive = selectedOwner.isActive !== false;
-
+    const currentlyActive = targetOwner.isActive !== false;
     const action = currentlyActive ? "suspend" : "activate";
 
     try {
@@ -672,6 +671,7 @@ export default function AdminOwnersPage() {
       }
 
       setShowStatusConfirmation(false);
+      setStatusTargetOwner(null);
 
       toast.success(
         data.message ||
@@ -680,11 +680,16 @@ export default function AdminOwnersPage() {
             : "Owner suspended successfully.")
       );
 
-      // Refresh owner list and complete account details.
-      await Promise.all([
-        loadOwners(),
-        loadOwnerDetails(accountId, "owner"),
-      ]);
+      // Refresh owner list and modal details if this owner is currently open.
+      const tasks = [loadOwners()];
+      if (
+        selectedOwner &&
+        String(selectedOwner._id || selectedOwner.id) ===
+          String(accountId)
+      ) {
+        tasks.push(loadOwnerDetails(accountId, "owner"));
+      }
+      await Promise.all(tasks);
     } catch (error) {
       console.error("Owner status update error:", error);
 
@@ -704,6 +709,7 @@ export default function AdminOwnersPage() {
     if (statusUpdating) return;
 
     setShowStatusConfirmation(false);
+    setStatusTargetOwner(null);
     setSelectedOwner(null);
     setDetailsError("");
     setDetailsLoading(false);
@@ -733,6 +739,7 @@ export default function AdminOwnersPage() {
       if (showStatusConfirmation) {
         if (!statusUpdating) {
           setShowStatusConfirmation(false);
+          setStatusTargetOwner(null);
         }
 
         return;
@@ -790,19 +797,17 @@ export default function AdminOwnersPage() {
       <div className="mx-auto max-w-7xl space-y-6">
 
         {/* PAGE HEADER */}
-
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-600 text-white">
-              <UserRound size={20} />
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
+              <UserRound size={21} strokeWidth={2.2} />
             </div>
 
             <div>
-              <h1 className="text-xl font-extrabold tracking-tight text-gray-900 sm:text-2xl">
+              <h1 className="text-xl font-bold tracking-tight text-gray-900 sm:text-2xl">
                 Account Management
               </h1>
-
-              <p className="mt-0.5 text-sm text-gray-500">
+              <p className="mt-1 text-sm text-gray-500">
                 Manage business owners, doctors and staff accounts.
               </p>
             </div>
@@ -812,10 +817,10 @@ export default function AdminOwnersPage() {
             type="button"
             onClick={loadOwners}
             disabled={loading}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-bold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-4 text-sm font-semibold text-gray-700 shadow-sm transition hover:border-violet-200 hover:bg-violet-50 hover:text-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <RefreshCw
-              size={16}
+              size={15}
               className={loading ? "animate-spin" : ""}
             />
             Refresh
@@ -823,7 +828,6 @@ export default function AdminOwnersPage() {
         </div>
 
         {/* OWNER STATISTICS */}
-
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {[
             {
@@ -864,25 +868,25 @@ export default function AdminOwnersPage() {
             return (
               <div
                 key={stat.label}
-                className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm"
+                className="rounded-xl border border-gray-200/80 bg-white p-5 shadow-sm transition duration-200 hover:border-gray-300 hover:shadow-md"
               >
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">
                       {stat.label}
                     </p>
 
                     <p
-                      className={`mt-2 text-3xl font-extrabold ${stat.color}`}
+                      className={`mt-2 text-2xl font-bold tracking-tight ${stat.color}`}
                     >
                       {stat.value}
                     </p>
                   </div>
 
                   <div
-                    className={`flex h-11 w-11 items-center justify-center rounded-xl ${stat.bg} ${stat.iconColor}`}
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${stat.bg} ${stat.iconColor}`}
                   >
-                    <Icon size={21} />
+                    <Icon size={20} strokeWidth={2} />
                   </div>
                 </div>
               </div>
@@ -891,7 +895,6 @@ export default function AdminOwnersPage() {
         </div>
 
         {/* DOCTOR / STAFF LOOKUP */}
-
         <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
@@ -945,7 +948,6 @@ export default function AdminOwnersPage() {
         </div>
 
         {/* OWNERS TABLE */}
-
         <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
           <div className="flex flex-col gap-4 border-b border-gray-100 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
@@ -978,22 +980,35 @@ export default function AdminOwnersPage() {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[850px] text-left">
-              <thead className="bg-gray-50/80">
-                <tr className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
-                  <th className="px-5 py-4">Owner</th>
-                  <th className="px-5 py-4">Contact</th>
-                  <th className="px-5 py-4">Verification</th>
-                  <th className="px-5 py-4">Configuration</th>
-                  <th className="px-5 py-4">Registered</th>
-                  <th className="px-5 py-4 text-right">Action</th>
+            <table className="w-full min-w-[1050px] text-left text-sm">
+              <thead className="bg-gray-50 text-[11px] uppercase tracking-wider text-gray-500">
+                <tr>
+                  <th className="px-5 py-4 font-semibold">
+                    Owner Details
+                  </th>
+                  <th className="px-5 py-4 font-semibold">Phone</th>
+                  <th className="px-5 py-4 font-semibold">
+                    Registration
+                  </th>
+                  <th className="px-5 py-4 font-semibold">
+                    Verification
+                  </th>
+                  <th className="px-5 py-4 font-semibold">
+                    Configuration
+                  </th>
+                  <th className="px-5 py-4 font-semibold">
+                    Account Status
+                  </th>
+                  <th className="px-5 py-4 text-right font-semibold">
+                    Action
+                  </th>
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-gray-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-16 text-center">
+                    <td colSpan={7} className="px-5 py-16 text-center">
                       <LoaderCircle
                         size={28}
                         className="mx-auto animate-spin text-violet-600"
@@ -1006,7 +1021,7 @@ export default function AdminOwnersPage() {
                   </tr>
                 ) : owners.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-16 text-center">
+                    <td colSpan={7} className="px-5 py-16 text-center">
                       <UserRound
                         size={30}
                         className="mx-auto text-gray-300"
@@ -1022,124 +1037,210 @@ export default function AdminOwnersPage() {
                     </td>
                   </tr>
                 ) : (
-                  owners.map((owner) => (
-                    <tr
-                      key={owner._id}
-                      className="transition hover:bg-gray-50"
-                    >
-                      <td className="px-5 py-4">
-                        <div className="flex items-center gap-3">
-                          {owner.image ? (
-                            <img
-                              src={owner.image}
-                              alt={owner.name || "Owner"}
-                              className="h-10 w-10 rounded-full border border-gray-100 object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-50 text-violet-600">
-                              <UserRound size={18} />
+                  owners.map((owner) => {
+                    const suspended = owner.isActive === false;
+                    const verified = owner.isVerified === true;
+                    const phoneVerified = owner.deliveryMethod === "sms" && owner.isVerified === true;
+                    const configured = owner.isConfigured === true;
+                    const busy =
+                      statusUpdating &&
+                      String(
+                        (statusTargetOwner || selectedOwner)?._id
+                      ) === String(owner._id);
+
+                    return (
+                      <tr
+                        key={owner._id}
+                        className="transition hover:bg-gray-50/70"
+                      >
+                        {/* OWNER DETAILS */}
+                        <td className="px-5 py-4">
+                          <div className="flex items-center gap-3">
+                            {owner.image ? (
+                              <img
+                                src={owner.image}
+                                alt={owner.name || "Owner"}
+                                className="h-10 w-10 shrink-0 rounded-full border border-gray-100 object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-violet-50 font-bold text-violet-600">
+                                {(owner.name || owner.email || "O")
+                                  .charAt(0)
+                                  .toUpperCase()}
+                              </div>
+                            )}
+
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-gray-900">
+                                {owner.name || "Unnamed Owner"}
+                              </p>
+                              <p className="mt-1 flex items-center gap-1 truncate text-xs text-gray-400">
+                                <Mail size={12} />
+                                {owner.email || "No email"}
+                              </p>
                             </div>
-                          )}
+                          </div>
+                        </td>
 
-                          <div className="min-w-0">
-                            <p className="max-w-[180px] truncate text-sm font-bold text-gray-900">
-                              {owner.name || "Unnamed Owner"}
-                            </p>
+                        {/* PHONE */}
+                        <td className="px-5 py-4">
+                          <div>
+                            <span className="flex items-center gap-2 text-gray-600">
+                              <Phone
+                                size={14}
+                                className="text-gray-400"
+                              />
+                              {owner.phone || "—"}
+                            </span>
 
-                            <p className="mt-1 text-xs text-gray-400">
-                              ID: {String(owner._id)}
-                            </p>
+                            <div className="mt-2 ">
+                              <span
+                                className={`inline-flex w-full items-center gap-1.5 rounded-full px-2 py-1 text-[9px] font-semibold ${
+                                  phoneVerified
+                                    ? "bg-green-50 text-green-700"
+                                    : "bg-amber-50 text-amber-700"
+                                }`}
+                              >
+                                {phoneVerified ? (
+                                  <CheckCircle size={12} />
+                                ) : (
+                                  <Clock size={12} />
+                                )}
+                                {phoneVerified
+                                  ? "Phone Verified"
+                                  : "Not Verified"}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
 
-                            <p
-                              className={`mt-1 text-xs font-semibold ${
-                                owner.isActive === false
-                                  ? "text-red-600"
-                                  : "text-green-600"
+                        {/* REGISTRATION */}
+                        <td className="px-5 py-4">
+                          <span className="flex items-center gap-2 text-gray-600">
+                            <CalendarDays
+                              size={14}
+                              className="text-gray-400"
+                            />
+                            {owner.createdAt
+                              ? new Date(
+                                  owner.createdAt
+                                ).toLocaleDateString("en-IN")
+                              : "—"}
+                          </span>
+                        </td>
+
+                        {/* VERIFICATION */}
+                        <td className="px-5 py-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${
+                              verified
+                                ? "bg-green-50 text-green-700"
+                                : "bg-amber-50 text-amber-700"
+                            }`}
+                          >
+                            {verified ? (
+                              <CheckCircle size={13} />
+                            ) : (
+                              <Clock size={13} />
+                            )}
+                            {verified ? "Verified" : "Not Verified"}
+                          </span>
+                        </td>
+
+                        {/* CONFIGURATION */}
+                        <td className="px-3 py-4">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2 py-1.5 text-xs font-semibold ${
+                              configured
+                                ? "bg-blue-50 text-blue-700"
+                                : "bg-gray-100 text-gray-500"
+                            }`}
+                          >
+                            {configured
+                              ? "Configured"
+                              : "Not Configured"}
+                          </span>
+                        </td>
+
+                        {/* ACCOUNT STATUS */}
+                        <td className="px-5 py-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${
+                              suspended
+                                ? "bg-red-50 text-red-600"
+                                : "bg-green-50 text-green-700"
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                suspended
+                                  ? "bg-red-500"
+                                  : "bg-green-500"
+                              }`}
+                            />
+                            {suspended ? "Suspended" : "Active"}
+                          </span>
+                        </td>
+
+                        {/* VIEW + SUSPEND / ACTIVATE */}
+                        <td className="px-5 py-4 text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                loadOwnerDetails(owner._id, "owner")
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 transition hover:bg-violet-600 hover:text-white"
+                            >
+                              <Eye size={14} />
+                              View
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setStatusTargetOwner(owner);
+                                setShowStatusConfirmation(true);
+                              }}
+                              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                                suspended
+                                  ? "bg-green-50 text-green-700 hover:bg-green-100"
+                                  : "bg-red-50 text-red-600 hover:bg-red-100"
                               }`}
                             >
-                              {owner.isActive === false
-                                ? "Suspended"
-                                : "Active"}
-                            </p>
+                              {busy ? (
+                                <RefreshCw
+                                  size={14}
+                                  className="animate-spin"
+                                />
+                              ) : suspended ? (
+                                <CheckCircle size={14} />
+                              ) : (
+                                <Ban size={14} />
+                              )}
+                              {busy
+                                ? "Updating..."
+                                : suspended
+                                  ? "Activate"
+                                  : "Suspend"}
+                            </button>
                           </div>
-                        </div>
-                      </td>
-
-                      <td className="px-5 py-4">
-                        <p className="max-w-[200px] truncate text-sm font-medium text-gray-700">
-                          {owner.email || "—"}
-                        </p>
-
-                        <p className="mt-1 text-xs text-gray-400">
-                          {owner.phone || "No phone"}
-                        </p>
-                      </td>
-
-                      <td className="px-5 py-4">
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold ${
-                            owner.isVerified === true
-                              ? "bg-green-50 text-green-700"
-                              : "bg-amber-50 text-amber-700"
-                          }`}
-                        >
-                          {owner.isVerified === true ? (
-                            <CheckCircle size={13} />
-                          ) : (
-                            <Clock size={13} />
-                          )}
-
-                          {owner.isVerified === true
-                            ? "Verified"
-                            : "Pending"}
-                        </span>
-                      </td>
-
-                      <td className="px-5 py-4">
-                        <span
-                          className={`inline-flex items-center rounded-full px-3 py-1.5 text-xs font-bold ${
-                            owner.isConfigured === true
-                              ? "bg-blue-50 text-blue-700"
-                              : "bg-gray-100 text-gray-500"
-                          }`}
-                        >
-                          {owner.isConfigured === true
-                            ? "Configured"
-                            : "Not Configured"}
-                        </span>
-                      </td>
-
-                      <td className="px-5 py-4">
-                        <p className="text-sm font-medium text-gray-700">
-                          {formatDate(owner.createdAt)}
-                        </p>
-                      </td>
-
-                      <td className="px-5 py-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            loadOwnerDetails(owner._id, "owner")
-                          }
-                          className="inline-flex items-center gap-2 rounded-xl bg-violet-50 px-3.5 py-2 text-xs font-bold text-violet-700 transition hover:bg-violet-600 hover:text-white"
-                        >
-                          <Eye size={14} />
-                          View
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
 
           {/* PAGINATION */}
-
           <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <p className="text-xs font-medium text-gray-500">
               Showing page{" "}
-              <span className="font-bold text-gray-800">{page}</span> of{" "}
+              <span className="font-bold text-gray-800">{page}</span>{" "}
+              of{" "}
               <span className="font-bold text-gray-800">
                 {totalPages}
               </span>
@@ -1189,17 +1290,15 @@ export default function AdminOwnersPage() {
           }}
         >
           <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
-
             {/* MODAL HEADER */}
-
             <div className="flex shrink-0 items-center justify-between border-b border-gray-100 bg-white px-5 py-4 sm:px-7">
               <div>
                 <h2 className="text-lg font-extrabold text-gray-900">
                   {selectedAccountType === "doctor"
                     ? "Doctor Details"
                     : selectedAccountType === "staff"
-                    ? "Staff Details"
-                    : "Owner Details"}
+                      ? "Staff Details"
+                      : "Owner Details"}
                 </h2>
 
                 <p className="mt-1 text-xs text-gray-500">
@@ -1219,7 +1318,6 @@ export default function AdminOwnersPage() {
             </div>
 
             {/* MODAL BODY */}
-
             <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-7">
               {detailsLoading ? (
                 <div className="flex min-h-[350px] flex-col items-center justify-center">
@@ -1252,9 +1350,7 @@ export default function AdminOwnersPage() {
                 </div>
               ) : selectedOwner ? (
                 <div className="space-y-8">
-
                   {/* ACCOUNT PROFILE */}
-
                   <div className="flex flex-col gap-4 rounded-2xl border border-gray-200 bg-white p-5 sm:flex-row sm:items-center">
                     {selectedOwner.image ? (
                       <img
@@ -1340,7 +1436,6 @@ export default function AdminOwnersPage() {
                   </div>
 
                   {/* OWNER SUSPEND / ACTIVATE BUTTON */}
-
                   {selectedAccountType === "owner" && (
                     <div className="rounded-xl border border-gray-200 bg-white p-4">
                       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1358,9 +1453,10 @@ export default function AdminOwnersPage() {
 
                         <button
                           type="button"
-                          onClick={() =>
-                            setShowStatusConfirmation(true)
-                          }
+                          onClick={() => {
+                            setStatusTargetOwner(selectedOwner);
+                            setShowStatusConfirmation(true);
+                          }}
                           disabled={statusUpdating}
                           className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
                             selectedOwner.isActive !== false
@@ -1385,7 +1481,6 @@ export default function AdminOwnersPage() {
                   )}
 
                   {/* PERSONAL INFORMATION */}
-
                   <DetailSection
                     title="Personal Information"
                     icon={UserRound}
@@ -1394,8 +1489,7 @@ export default function AdminOwnersPage() {
                       <DetailItem
                         label="Full Name"
                         value={
-                          selectedOwner.name ||
-                          selectedOwner.fullName
+                          selectedOwner.name || selectedOwner.fullName
                         }
                         icon={UserRound}
                       />
@@ -1437,7 +1531,6 @@ export default function AdminOwnersPage() {
                   </DetailSection>
 
                   {/* DOCTOR / STAFF INFORMATION */}
-
                   {selectedAccountType !== "owner" && (
                     <>
                       <DetailSection
@@ -1518,15 +1611,13 @@ export default function AdminOwnersPage() {
                         </div>
                       </DetailSection>
 
-                      <DetailSection
-                        title="Services"
-                        icon={Store}
-                      >
-                        <BusinessValue value={selectedOwner.services} />
+                      <DetailSection title="Services" icon={Store}>
+                        <BusinessValue
+                          value={selectedOwner.services}
+                        />
                       </DetailSection>
 
                       {/* SCHEDULE & HOLIDAYS */}
-
                       <DetailSection
                         title="Schedule & Holidays"
                         icon={CalendarDays}
@@ -1550,11 +1641,14 @@ export default function AdminOwnersPage() {
                                 const dayData =
                                   selectedOwner.schedule?.[day];
 
-                                const slots = Array.isArray(dayData?.slots)
+                                const slots = Array.isArray(
+                                  dayData?.slots
+                                )
                                   ? dayData.slots
                                   : [];
 
-                                const isOpen = dayData?.active === true;
+                                const isOpen =
+                                  dayData?.active === true;
 
                                 return (
                                   <div key={day} className="p-4">
@@ -1564,7 +1658,9 @@ export default function AdminOwnersPage() {
                                       </p>
 
                                       <p className="text-sm font-medium text-black">
-                                        {isOpen ? "Available" : "Closed"}
+                                        {isOpen
+                                          ? "Available"
+                                          : "Closed"}
                                       </p>
                                     </div>
 
@@ -1587,7 +1683,8 @@ export default function AdminOwnersPage() {
                                             <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1">
                                               <p className="text-xs text-black">
                                                 Checkup:{" "}
-                                                {slot.checkupStartTime || "—"}
+                                                {slot.checkupStartTime ||
+                                                  "—"}
                                               </p>
 
                                               <p className="text-xs text-black">
@@ -1621,7 +1718,9 @@ export default function AdminOwnersPage() {
                               Holiday Dates
                             </p>
 
-                            {Array.isArray(selectedOwner.holidayDates) &&
+                            {Array.isArray(
+                              selectedOwner.holidayDates
+                            ) &&
                             selectedOwner.holidayDates.length > 0 ? (
                               <div className="divide-y divide-gray-200 rounded-xl border border-gray-200">
                                 {selectedOwner.holidayDates.map(
@@ -1647,7 +1746,6 @@ export default function AdminOwnersPage() {
                       </DetailSection>
 
                       {/* ACCOUNT SECURITY */}
-
                       <DetailSection
                         title="Account Security"
                         icon={ShieldCheck}
@@ -1656,14 +1754,18 @@ export default function AdminOwnersPage() {
                           <DetailItem
                             label="Password Configured"
                             value={
-                              selectedOwner.passwordConfigured ? "Yes" : "No"
+                              selectedOwner.passwordConfigured
+                                ? "Yes"
+                                : "No"
                             }
                           />
 
                           <DetailItem
                             label="Must Change Password"
                             value={
-                              selectedOwner.mustChangePassword ? "Yes" : "No"
+                              selectedOwner.mustChangePassword
+                                ? "Yes"
+                                : "No"
                             }
                           />
 
@@ -1688,11 +1790,9 @@ export default function AdminOwnersPage() {
                   )}
 
                   {/* OWNER-ONLY SECTIONS */}
-
                   {selectedAccountType === "owner" && (
                     <>
                       {/* VERIFICATION */}
-
                       <DetailSection
                         title="Account Verification"
                         icon={ShieldCheck}
@@ -1703,6 +1803,15 @@ export default function AdminOwnersPage() {
                             value={
                               selectedOwner.isVerified
                                 ? "Verified"
+                                : "Not Verified"
+                            }
+                          />
+
+                          <DetailItem
+                            label="Phone Verification"
+                            value={
+                              selectedOwner.phoneVerified === true
+                                ? "Phone Verified"
                                 : "Not Verified"
                             }
                           />
@@ -1727,7 +1836,9 @@ export default function AdminOwnersPage() {
 
                           <DetailItem
                             label="Verified At"
-                            value={formatDate(selectedOwner.verifiedAt)}
+                            value={formatDate(
+                              selectedOwner.verifiedAt
+                            )}
                             icon={CalendarDays}
                           />
 
@@ -1742,7 +1853,6 @@ export default function AdminOwnersPage() {
                       </DetailSection>
 
                       {/* LINKED BUSINESSES */}
-
                       <section className="space-y-4">
                         <div className="flex items-center justify-between border-b border-gray-100 pb-3">
                           <div className="flex items-center gap-2">
@@ -1756,7 +1866,8 @@ export default function AdminOwnersPage() {
                           </div>
 
                           <span className="rounded-full bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-700">
-                            {selectedOwner.business?.length || 0} Businesses
+                            {selectedOwner.business?.length || 0}{" "}
+                            Businesses
                           </span>
                         </div>
 
@@ -1773,26 +1884,25 @@ export default function AdminOwnersPage() {
                           </div>
                         ) : (
                           <div className="space-y-4">
-                            {selectedOwner.business.map((item, index) => (
-                              <BusinessRecord
-                                key={`${item.businessId || "business"}-${index}`}
-                                item={item}
-                              />
-                            ))}
+                            {selectedOwner.business.map(
+                              (item, index) => (
+                                <BusinessRecord
+                                  key={`${item.businessId || "business"}-${index}`}
+                                  item={item}
+                                />
+                              )
+                            )}
                           </div>
                         )}
                       </section>
 
                       {/* PAYMENT DETAILS */}
-
                       <DetailSection
                         title="Payment Details"
                         icon={CreditCard}
                       >
                         <div className="space-y-6">
-
                           {/* BANK ACCOUNTS */}
-
                           <div className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500">
@@ -1800,22 +1910,27 @@ export default function AdminOwnersPage() {
                               </h4>
 
                               <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
-                                {selectedOwner.paymentDetails?.bankAccounts?.length || 0} Accounts
+                                {selectedOwner.paymentDetails
+                                  ?.bankAccounts?.length || 0}{" "}
+                                Accounts
                               </span>
                             </div>
 
-                            {selectedOwner.paymentDetails?.bankAccounts?.length ? (
+                            {selectedOwner.paymentDetails?.bankAccounts
+                              ?.length ? (
                               <div className="grid grid-cols-1 gap-3">
                                 {selectedOwner.paymentDetails.bankAccounts.map(
                                   (account, index) => {
                                     const accountKey = String(
                                       account.id ||
-                                      account._id ||
-                                      `account-${index}`
+                                        account._id ||
+                                        `account-${index}`
                                     );
 
                                     const isVisible =
-                                      visibleBankAccounts[accountKey] === true;
+                                      visibleBankAccounts[
+                                        accountKey
+                                      ] === true;
 
                                     return (
                                       <div
@@ -1824,7 +1939,8 @@ export default function AdminOwnersPage() {
                                       >
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                           <p className="text-sm font-bold text-gray-900">
-                                            {account.bankName || "Bank Account"}
+                                            {account.bankName ||
+                                              "Bank Account"}
                                           </p>
 
                                           {account.isPrimary && (
@@ -1837,7 +1953,9 @@ export default function AdminOwnersPage() {
                                         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                                           <DetailItem
                                             label="Account Holder"
-                                            value={account.accountHolderName}
+                                            value={
+                                              account.accountHolderName
+                                            }
                                           />
 
                                           <div className="min-w-0 rounded-xl border border-gray-100 bg-gray-50/70 p-3">
@@ -1849,13 +1967,17 @@ export default function AdminOwnersPage() {
                                               <button
                                                 type="button"
                                                 onClick={() =>
-                                                  toggleBankAccount(accountKey)
+                                                  toggleBankAccount(
+                                                    accountKey
+                                                  )
                                                 }
                                                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-bold text-violet-600 transition hover:bg-violet-50"
                                               >
                                                 {isVisible ? (
                                                   <>
-                                                    <EyeOff size={14} />
+                                                    <EyeOff
+                                                      size={14}
+                                                    />
                                                     Hide
                                                   </>
                                                 ) : (
@@ -1869,7 +1991,8 @@ export default function AdminOwnersPage() {
 
                                             <p className="mt-2 break-all font-mono text-sm font-semibold text-gray-800">
                                               {isVisible
-                                                ? account.accountNumber || "—"
+                                                ? account.accountNumber ||
+                                                  "—"
                                                 : maskSensitiveValue(
                                                     account.accountNumber
                                                   )}
@@ -1893,7 +2016,9 @@ export default function AdminOwnersPage() {
 
                                           <DetailItem
                                             label="Added On"
-                                            value={formatDate(account.createdAt)}
+                                            value={formatDate(
+                                              account.createdAt
+                                            )}
                                           />
                                         </div>
                                       </div>
@@ -1909,7 +2034,6 @@ export default function AdminOwnersPage() {
                           </div>
 
                           {/* UPI IDS */}
-
                           <div className="space-y-3 border-t border-gray-100 pt-5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500">
@@ -1917,11 +2041,14 @@ export default function AdminOwnersPage() {
                               </h4>
 
                               <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
-                                {selectedOwner.paymentDetails?.upiIds?.length || 0} UPI IDs
+                                {selectedOwner.paymentDetails?.upiIds
+                                  ?.length || 0}{" "}
+                                UPI IDs
                               </span>
                             </div>
 
-                            {selectedOwner.paymentDetails?.upiIds?.length ? (
+                            {selectedOwner.paymentDetails?.upiIds
+                              ?.length ? (
                               <div className="space-y-2">
                                 {selectedOwner.paymentDetails.upiIds.map(
                                   (upi, index) => {
@@ -1944,7 +2071,9 @@ export default function AdminOwnersPage() {
 
                                           <button
                                             type="button"
-                                            onClick={() => toggleUpi(upiKey)}
+                                            onClick={() =>
+                                              toggleUpi(upiKey)
+                                            }
                                             className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-bold text-violet-600 transition hover:bg-violet-50"
                                           >
                                             {isVisible ? (
@@ -1964,7 +2093,9 @@ export default function AdminOwnersPage() {
                                         <p className="mt-2 break-all font-mono text-sm font-semibold text-gray-800">
                                           {isVisible
                                             ? upiValue || "—"
-                                            : maskSensitiveValue(upiValue)}
+                                            : maskSensitiveValue(
+                                                upiValue
+                                              )}
                                         </p>
                                       </div>
                                     );
@@ -1981,7 +2112,6 @@ export default function AdminOwnersPage() {
                       </DetailSection>
 
                       {/* NOTIFICATION SETTINGS */}
-
                       <DetailSection
                         title="Push Notification Settings"
                         icon={Bell}
@@ -1990,14 +2120,16 @@ export default function AdminOwnersPage() {
                           <StatusItem
                             label="Web Push Notifications"
                             enabled={
-                              selectedOwner.notifications?.webPushEnabled === true
+                              selectedOwner.notifications
+                                ?.webPushEnabled === true
                             }
                           />
 
                           <StatusItem
                             label="Mobile / Expo Push Notifications"
                             enabled={
-                              selectedOwner.notifications?.expoPushEnabled === true
+                              selectedOwner.notifications
+                                ?.expoPushEnabled === true
                             }
                           />
                         </div>
@@ -2006,21 +2138,24 @@ export default function AdminOwnersPage() {
                           <DetailItem
                             label="Web Push Last Updated"
                             value={formatDate(
-                              selectedOwner.notifications?.webPushUpdatedAt
+                              selectedOwner.notifications
+                                ?.webPushUpdatedAt
                             )}
                           />
 
                           <DetailItem
                             label="Expo Push Last Updated"
                             value={formatDate(
-                              selectedOwner.notifications?.expoPushUpdatedAt
+                              selectedOwner.notifications
+                                ?.expoPushUpdatedAt
                             )}
                           />
 
                           <DetailItem
                             label="Web Push Subscription"
                             value={
-                              selectedOwner.notifications?.webPushConfigured
+                              selectedOwner.notifications
+                                ?.webPushConfigured
                                 ? "Registered"
                                 : "Not Registered"
                             }
@@ -2029,7 +2164,8 @@ export default function AdminOwnersPage() {
                           <DetailItem
                             label="Expo Registered Devices"
                             value={
-                              selectedOwner.notifications?.expoPushTokenCount ?? 0
+                              selectedOwner.notifications
+                                ?.expoPushTokenCount ?? 0
                             }
                           />
                         </div>
@@ -2038,7 +2174,6 @@ export default function AdminOwnersPage() {
                   )}
 
                   {/* SECURITY NOTICE */}
-
                   <div className="flex gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
                     <ShieldCheck
                       size={19}
@@ -2053,8 +2188,8 @@ export default function AdminOwnersPage() {
                       <p className="mt-1 text-xs leading-relaxed text-gray-600">
                         Passwords, password hashes, push subscription
                         credentials, authentication tokens and other
-                        sensitive secrets are intentionally not displayed.
-
+                        sensitive secrets are intentionally not
+                        displayed.
                         {selectedAccountType === "owner" &&
                           " Bank account numbers and UPI IDs are hidden by default and can be revealed individually."}
                       </p>
@@ -2065,7 +2200,6 @@ export default function AdminOwnersPage() {
             </div>
 
             {/* MODAL FOOTER */}
-
             <div className="flex shrink-0 items-center justify-between border-t border-gray-100 bg-gray-50/70 px-5 py-4 sm:px-7">
               <p className="hidden text-xs text-gray-400 sm:block">
                 Account management · Zeriy Admin
@@ -2088,91 +2222,102 @@ export default function AdminOwnersPage() {
           SUSPEND / ACTIVATE CONFIRMATION MODAL
       ========================================== */}
 
-      {showStatusConfirmation && selectedOwner && (
-        <div
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-gray-950/50 p-4 backdrop-blur-sm"
-          onMouseDown={(event) => {
-            if (
-              event.target === event.currentTarget &&
-              !statusUpdating
-            ) {
-              setShowStatusConfirmation(false);
-            }
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="flex items-center gap-3">
-              <div
-                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${
-                  selectedOwner.isActive !== false
-                    ? "bg-red-50 text-red-600"
-                    : "bg-green-50 text-green-600"
-                }`}
-              >
-                {selectedOwner.isActive !== false ? (
-                  <Ban size={22} />
-                ) : (
-                  <Power size={22} />
-                )}
-              </div>
+      {showStatusConfirmation &&
+        (statusTargetOwner || selectedOwner) &&
+        (() => {
+          const target = statusTargetOwner || selectedOwner;
+          const isActive = target.isActive !== false;
 
-              <div className="min-w-0">
-                <h3 className="text-base font-bold text-black">
-                  {selectedOwner.isActive !== false
-                    ? "Suspend Owner?"
-                    : "Activate Owner?"}
-                </h3>
+          return (
+            <div
+              className="fixed inset-0 z-[120] flex items-center justify-center bg-gray-950/50 p-4 backdrop-blur-sm"
+              onMouseDown={(event) => {
+                if (
+                  event.target === event.currentTarget &&
+                  !statusUpdating
+                ) {
+                  setShowStatusConfirmation(false);
+                  setStatusTargetOwner(null);
+                }
+              }}
+            >
+              <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${
+                      isActive
+                        ? "bg-red-50 text-red-600"
+                        : "bg-green-50 text-green-600"
+                    }`}
+                  >
+                    {isActive ? (
+                      <Ban size={22} />
+                    ) : (
+                      <Power size={22} />
+                    )}
+                  </div>
 
-                <p className="mt-1 truncate text-xs text-gray-500">
-                  {selectedOwner.name || "Owner Account"}
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-black">
+                      {isActive
+                        ? "Suspend Owner?"
+                        : "Activate Owner?"}
+                    </h3>
+
+                    <p className="mt-1 truncate text-xs text-gray-500">
+                      {target.name || "Owner Account"}
+                    </p>
+                  </div>
+                </div>
+
+                <p className="mt-5 text-sm leading-relaxed text-gray-600">
+                  {isActive
+                    ? "Are you sure you want to suspend this owner? All linked businesses will also be suspended."
+                    : "Are you sure you want to activate this owner? All linked businesses will also be activated."}
                 </p>
+
+                <div className="mt-6 flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowStatusConfirmation(false);
+                      setStatusTargetOwner(null);
+                    }}
+                    disabled={statusUpdating}
+                    className="rounded-xl border border-gray-200 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleOwnerStatusChange}
+                    disabled={statusUpdating}
+                    className={`inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      isActive
+                        ? "bg-red-600 hover:bg-red-700"
+                        : "bg-green-600 hover:bg-green-700"
+                    }`}
+                  >
+                    {statusUpdating ? (
+                      <>
+                        <LoaderCircle
+                          size={16}
+                          className="animate-spin"
+                        />
+                        Updating...
+                      </>
+                    ) : isActive ? (
+                      "Yes, Suspend"
+                    ) : (
+                      "Yes, Activate"
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
-
-            <p className="mt-5 text-sm leading-relaxed text-gray-600">
-              {selectedOwner.isActive !== false
-                ? "Are you sure you want to suspend this owner? All linked businesses will also be suspended."
-                : "Are you sure you want to activate this owner? All linked businesses will also be activated."}
-            </p>
-
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setShowStatusConfirmation(false)}
-                disabled={statusUpdating}
-                className="rounded-xl border border-gray-200 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOwnerStatusChange}
-                disabled={statusUpdating}
-                className={`inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                  selectedOwner.isActive !== false
-                    ? "bg-red-600 hover:bg-red-700"
-                    : "bg-green-600 hover:bg-green-700"
-                }`}
-              >
-                {statusUpdating ? (
-                  <>
-                    <LoaderCircle
-                      size={16}
-                      className="animate-spin"
-                    />
-                    Updating...
-                  </>
-                ) : selectedOwner.isActive !== false ? (
-                  "Yes, Suspend"
-                ) : (
-                  "Yes, Activate"
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          );
+        })()}
     </div>
   );
 }

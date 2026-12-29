@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { ObjectId } from "mongodb";
@@ -35,14 +34,11 @@ function emailFilter(email) {
 // ============================================
 
 async function getNotificationAccount() {
-  // Check custom admin authentication first.
   const adminSession = await getAdminSession();
 
   if (adminSession) {
     const email = String(
-      adminSession?.user?.email ||
-      adminSession?.email ||
-      ""
+      adminSession?.user?.email || adminSession?.email || ""
     )
       .trim()
       .toLowerCase();
@@ -61,7 +57,6 @@ async function getNotificationAccount() {
     };
   }
 
-  // Check NextAuth authentication.
   const session = await getServerSession(authOptions);
 
   if (!session?.user) {
@@ -80,9 +75,7 @@ async function getNotificationAccount() {
     .toLowerCase();
 
   const userId = String(
-    session.user.id ||
-    session.user._id ||
-    ""
+    session.user.id || session.user._id || ""
   ).trim();
 
   if (!ROLE_COLLECTIONS[role]) {
@@ -115,14 +108,9 @@ function createAccountFilter(userId, email) {
 
   if (userId) {
     if (ObjectId.isValid(userId)) {
-      conditions.push({
-        _id: new ObjectId(userId),
-      });
+      conditions.push({ _id: new ObjectId(userId) });
     }
-
-    conditions.push({
-      _id: userId,
-    });
+    conditions.push({ _id: userId });
   }
 
   if (email) {
@@ -133,9 +121,7 @@ function createAccountFilter(userId, email) {
     return null;
   }
 
-  return conditions.length === 1
-    ? conditions[0]
-    : { $or: conditions };
+  return conditions.length === 1 ? conditions[0] : { $or: conditions };
 }
 
 // ============================================
@@ -148,11 +134,7 @@ export async function GET() {
 
     if (auth.error) {
       return NextResponse.json(
-        {
-          success: false,
-          enabled: false,
-          message: auth.error,
-        },
+        { success: false, enabled: false, message: auth.error },
         { status: auth.status }
       );
     }
@@ -160,7 +142,6 @@ export async function GET() {
     const client = await clientPromise;
     const db = client.db(DATABASE_NAME);
 
-    // Admin subscription.
     if (auth.role === "admin") {
       const account = await db
         .collection("adminNotifications")
@@ -178,8 +159,8 @@ export async function GET() {
         account?.webPushEnabled === true &&
         Boolean(
           account?.webPushSubscription?.endpoint &&
-          account?.webPushSubscription?.keys?.p256dh &&
-          account?.webPushSubscription?.keys?.auth
+            account?.webPushSubscription?.keys?.p256dh &&
+            account?.webPushSubscription?.keys?.auth
         );
 
       return NextResponse.json({
@@ -189,45 +170,26 @@ export async function GET() {
       });
     }
 
-    // Owner / doctor / staff / user.
-    const collectionName =
-      ROLE_COLLECTIONS[auth.role];
-
-    const filter = createAccountFilter(
-      auth.userId,
-      auth.email
-    );
+    const collectionName = ROLE_COLLECTIONS[auth.role];
+    const filter = createAccountFilter(auth.userId, auth.email);
 
     if (!filter) {
       return NextResponse.json(
-        {
-          success: false,
-          enabled: false,
-          message: "Account not found",
-        },
+        { success: false, enabled: false, message: "Account not found" },
         { status: 400 }
       );
     }
 
-    const account = await db
-      .collection(collectionName)
-      .findOne(
-        filter,
-        {
-          projection: {
-            webPushEnabled: 1,
-            webPushSubscription: 1,
-          },
-        }
-      );
+    const account = await db.collection(collectionName).findOne(filter, {
+      projection: {
+        webPushEnabled: 1,
+        webPushSubscription: 1,
+      },
+    });
 
     if (!account) {
       return NextResponse.json(
-        {
-          success: false,
-          enabled: false,
-          message: "Account not found",
-        },
+        { success: false, enabled: false, message: "Account not found" },
         { status: 404 }
       );
     }
@@ -236,8 +198,8 @@ export async function GET() {
       account.webPushEnabled === true &&
       Boolean(
         account.webPushSubscription?.endpoint &&
-        account.webPushSubscription?.keys?.p256dh &&
-        account.webPushSubscription?.keys?.auth
+          account.webPushSubscription?.keys?.p256dh &&
+          account.webPushSubscription?.keys?.auth
       );
 
     return NextResponse.json({
@@ -246,11 +208,7 @@ export async function GET() {
       role: auth.role,
     });
   } catch (error) {
-    console.error(
-      "Get notification status error:",
-      error
-    );
-
+    console.error("Get notification status error:", error);
     return NextResponse.json(
       {
         success: false,
@@ -272,16 +230,11 @@ export async function POST(request) {
 
     if (auth.error) {
       return NextResponse.json(
-        {
-          success: false,
-          enabled: false,
-          message: auth.error,
-        },
+        { success: false, enabled: false, message: auth.error },
         { status: auth.status }
       );
     }
 
-    // Validate subscription.
     const subscription = await request.json();
 
     if (
@@ -302,56 +255,38 @@ export async function POST(request) {
 
     const client = await clientPromise;
     const db = client.db(DATABASE_NAME);
-
     const now = new Date();
 
-    // ========================================
-    // ADMIN SUBSCRIPTION
-    // ========================================
-
     if (auth.role === "admin") {
-      await db
-        .collection("adminNotifications")
-        .updateOne(
-          { email: auth.email },
-          {
-            $set: {
-              email: auth.email,
-              role: "admin",
-              webPushSubscription: subscription,
-              webPushEnabled: true,
-              webPushUpdatedAt: now,
-              updatedAt: now,
-            },
-            $setOnInsert: {
-              createdAt: now,
-            },
+      await db.collection("adminNotifications").updateOne(
+        { email: auth.email },
+        {
+          $set: {
+            email: auth.email,
+            role: "admin",
+            webPushSubscription: subscription,
+            webPushEnabled: true,
+            webPushUpdatedAt: now,
+            updatedAt: now,
           },
-          { upsert: true }
-        );
+          $setOnInsert: {
+            createdAt: now,
+          },
+        },
+        { upsert: true }
+      );
 
       return NextResponse.json({
         success: true,
         enabled: true,
-        message:
-          "Admin notifications enabled successfully",
+        message: "Admin notifications enabled successfully",
         role: "admin",
       });
     }
 
-    // ========================================
-    // OWNER / DOCTOR / STAFF / USER
-    // ========================================
-
-    const collectionName =
-      ROLE_COLLECTIONS[auth.role];
-
+    const collectionName = ROLE_COLLECTIONS[auth.role];
     const collection = db.collection(collectionName);
-
-    const accountFilter = createAccountFilter(
-      auth.userId,
-      auth.email
-    );
+    const accountFilter = createAccountFilter(auth.userId, auth.email);
 
     if (!accountFilter) {
       return NextResponse.json(
@@ -364,31 +299,13 @@ export async function POST(request) {
       );
     }
 
-    const account = await collection.findOne(
-      accountFilter,
-      {
-        projection: {
-          _id: 1,
-        },
-      }
-    );
+    const account = await collection.findOne(accountFilter, {
+      projection: { _id: 1 },
+    });
 
     if (!account) {
-      console.error(
-        "Notification account not found:",
-        {
-          role: auth.role,
-          collection: collectionName,
-          hasEmail: Boolean(auth.email),
-        }
-      );
-
       return NextResponse.json(
-        {
-          success: false,
-          enabled: false,
-          message: "Account not found",
-        },
+        { success: false, enabled: false, message: "Account not found" },
         { status: 404 }
       );
     }
@@ -408,22 +325,112 @@ export async function POST(request) {
     return NextResponse.json({
       success: true,
       enabled: true,
-      message:
-        "Push notifications enabled successfully",
+      message: "Push notifications enabled successfully",
       role: auth.role,
     });
   } catch (error) {
-    console.error(
-      "Subscribe notification error:",
-      error
-    );
-
+    console.error("Subscribe notification error:", error);
     return NextResponse.json(
       {
         success: false,
         enabled: false,
-        message:
-          "Unable to subscribe to notifications",
+        message: "Unable to subscribe to notifications",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+// ============================================
+// DELETE: DISABLE WEB PUSH SUBSCRIPTION
+// ============================================
+
+export async function DELETE() {
+  try {
+    const auth = await getNotificationAccount();
+
+    if (auth.error) {
+      return NextResponse.json(
+        { success: false, enabled: false, message: auth.error },
+        { status: auth.status }
+      );
+    }
+
+    const client = await clientPromise;
+    const db = client.db(DATABASE_NAME);
+    const now = new Date();
+
+    if (auth.role === "admin") {
+      await db.collection("adminNotifications").updateOne(
+        { email: auth.email },
+        {
+          $set: {
+            webPushEnabled: false,
+            webPushUpdatedAt: now,
+            updatedAt: now,
+          },
+          $unset: {
+            webPushSubscription: "",
+          },
+        }
+      );
+
+      return NextResponse.json({
+        success: true,
+        enabled: false,
+        message: "Admin notifications disabled successfully",
+        role: "admin",
+      });
+    }
+
+    const collectionName = ROLE_COLLECTIONS[auth.role];
+    const accountFilter = createAccountFilter(auth.userId, auth.email);
+
+    if (!accountFilter) {
+      return NextResponse.json(
+        {
+          success: false,
+          enabled: false,
+          message: "Account ID and email are missing",
+        },
+        { status: 400 }
+      );
+    }
+
+    const result = await db.collection(collectionName).updateOne(
+      accountFilter,
+      {
+        $set: {
+          webPushEnabled: false,
+          webPushUpdatedAt: now,
+          updatedAt: now,
+        },
+        $unset: {
+          webPushSubscription: "",
+        },
+      }
+    );
+
+    if (!result.matchedCount) {
+      return NextResponse.json(
+        { success: false, enabled: false, message: "Account not found" },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      enabled: false,
+      message: "Push notifications disabled successfully",
+      role: auth.role,
+    });
+  } catch (error) {
+    console.error("Unsubscribe notification error:", error);
+    return NextResponse.json(
+      {
+        success: false,
+        enabled: false,
+        message: "Unable to disable notifications",
       },
       { status: 500 }
     );

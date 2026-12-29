@@ -8,7 +8,7 @@ export default function CustomerSessionGuard() {
 
   useEffect(() => {
     if (session?.user?.accountSuspended === true) {
-      signOut({ callbackUrl: "/login" });
+      signOut({ callbackUrl: "/signin" });
     }
   }, [session?.user?.accountSuspended]);
 

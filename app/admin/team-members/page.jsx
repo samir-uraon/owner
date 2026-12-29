@@ -1217,15 +1217,14 @@ export default function AdminTeamMembersPage() {
 
                           {/* JOINED */}
 
-                          <td className="px-5 py-4">
-                            <div className="flex items-center gap-2 text-sm text-gray-500">
-                              <CalendarDays
-                                size={14}
-                                className="text-gray-400"
-                              />
-                              {formatDate(member.createdAt)}
-                            </div>
-                          </td>
+                        <td className="px-4 py-4">
+  <div className="flex items-center gap-2 whitespace-nowrap">
+  
+    <span className="text-sm font-medium text-gray-700">
+      {formatDate(member.createdAt)}
+    </span>
+  </div>
+</td>
 
                           {/* DETAILS */}
 

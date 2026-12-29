@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -23,6 +22,8 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  Bell,
+  BellOff,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -51,6 +52,100 @@ const EMPTY_UPI = {
   upiId: "",
   displayName: "",
 };
+
+// ============================================
+// NOTIFICATION HELPERS (FROM EnableNotifications)
+// ============================================
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding)
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  const rawData = window.atob(base64);
+
+  return Uint8Array.from([...rawData].map((char) => char.charCodeAt(0)));
+}
+
+function arrayBufferToBase64Url(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte);
+  });
+
+  return window
+    .btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function isIOSDevice() {
+  return (
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+function isInstalledApp() {
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function getBrowserSupport() {
+  if (!window.isSecureContext) {
+    return "Notifications require HTTPS or localhost.";
+  }
+
+  if (!("Notification" in window)) {
+    return "This browser does not support notifications.";
+  }
+
+  if (!("serviceWorker" in navigator)) {
+    return "Service workers are not supported.";
+  }
+
+  if (!("PushManager" in window)) {
+    return "Web Push is not supported in this browser.";
+  }
+
+  if (isIOSDevice() && !isInstalledApp()) {
+    return "Add Zeriy to your Home Screen and open it from there.";
+  }
+
+  return null;
+}
+
+function requestNativePushToken() {
+  return new Promise((resolve, reject) => {
+    if (!window.ReactNativeWebView?.postMessage) {
+      reject(new Error("Native app bridge is unavailable."));
+      return;
+    }
+
+    const timeout = setTimeout(() => {
+      window.removeEventListener("ZERIY_PUSH_TOKEN", handleToken);
+      reject(new Error("Mobile notification registration timed out."));
+    }, 30000);
+
+    function handleToken(event) {
+      clearTimeout(timeout);
+      window.removeEventListener("ZERIY_PUSH_TOKEN", handleToken);
+      resolve(event.detail);
+    }
+
+    window.addEventListener("ZERIY_PUSH_TOKEN", handleToken);
+    window.ReactNativeWebView.postMessage("ZERIY_REGISTER_PUSH");
+  });
+}
+
+// ============================================
+// PROFILE CACHE HELPERS
+// ============================================
 
 function getProfileCacheKey(session) {
   const userId = session?.user?.id || session?.user?.email;
@@ -140,6 +235,17 @@ export default function OwnerEditProfilePage() {
 
   const cacheKey = getProfileCacheKey(session);
 
+  // Notification states
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [notificationStatusChecked, setNotificationStatusChecked] =
+    useState(false);
+  const [notificationLoading, setNotificationLoading] = useState(false);
+  const [notificationError, setNotificationError] = useState("");
+
+  const isNativeApp =
+    typeof window !== "undefined" &&
+    Boolean(window.ReactNativeWebView?.postMessage);
+
   const [form, setForm] = useState(EMPTY_FORM);
   const [initialForm, setInitialForm] = useState(EMPTY_FORM);
 
@@ -171,6 +277,248 @@ export default function OwnerEditProfilePage() {
   const [bankForm, setBankForm] = useState(EMPTY_BANK);
   const [upiForm, setUpiForm] = useState(EMPTY_UPI);
 
+  // ==========================================
+  // CHECK SAVED NOTIFICATION STATUS (GET)
+  // ==========================================
+
+  const checkSavedNotificationStatus = useCallback(async () => {
+    try {
+      const endpoint = isNativeApp
+        ? "/api/notifications/native-subscribe"
+        : "/api/notifications/subscribe";
+
+      const response = await fetch(endpoint, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+
+      if (!response.ok) {
+        return false;
+      }
+
+      const data = await response.json();
+      return data.success === true && data.enabled === true;
+    } catch (err) {
+      console.error("Saved notification status error:", err);
+      return false;
+    }
+  }, [isNativeApp]);
+
+  // Trust the database GET result instead of stale session flags
+  useEffect(() => {
+    if (status !== "authenticated" || !session?.user) return;
+
+    let cancelled = false;
+
+    async function checkStatus() {
+      const saved = await checkSavedNotificationStatus();
+      if (cancelled) return;
+
+      setNotificationsEnabled(saved);
+      setNotificationStatusChecked(true);
+    }
+
+    checkStatus();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    status,
+    session?.user?.id,
+    session?.user?.email,
+    checkSavedNotificationStatus,
+  ]);
+
+  // ==========================================
+  // TOGGLE NOTIFICATIONS (ENABLE / DISABLE)
+  // ==========================================
+
+  const handleToggleNotifications = async () => {
+    if (!notificationStatusChecked || notificationLoading) return;
+
+    setNotificationLoading(true);
+    setNotificationError("");
+
+    // DISABLE FLOW (DELETE)
+    if (notificationsEnabled) {
+      try {
+        if (isNativeApp) {
+          const token = await requestNativePushToken().catch(() => null);
+          const payload = token ? { token } : {};
+
+          const response = await fetch("/api/notifications/native-subscribe", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            cache: "no-store",
+            body: JSON.stringify(payload),
+          });
+
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || data.success === false) {
+            throw new Error(
+              data.message || "Unable to disable mobile notifications."
+            );
+          }
+
+          setNotificationsEnabled(Boolean(data.enabled));
+          await update({ expoPushEnabled: Boolean(data.enabled) });
+        } else {
+          // 1. Update database first
+          const response = await fetch("/api/notifications/subscribe", {
+            method: "DELETE",
+            credentials: "same-origin",
+            cache: "no-store",
+          });
+
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || data.success === false) {
+            throw new Error(
+              data.message || "Unable to disable notifications."
+            );
+          }
+
+          // 2. Then unsubscribe browser PushManager
+          if ("serviceWorker" in navigator) {
+            const registration =
+              await navigator.serviceWorker.getRegistration("/");
+            const subscription =
+              await registration?.pushManager?.getSubscription();
+            if (subscription) {
+              await subscription.unsubscribe();
+            }
+          }
+
+          setNotificationsEnabled(false);
+          await update({ webPushEnabled: false });
+        }
+
+        toast("Notifications disabled.", { icon: "🔕" });
+      } catch (err) {
+        console.error("Disable notification error:", err);
+        const msg = err.message || "Unable to disable notifications.";
+        setNotificationError(msg);
+        toast.error(msg);
+      } finally {
+        setNotificationLoading(false);
+      }
+      return;
+    }
+
+    // ENABLE FLOW (POST)
+    try {
+      // EXPO MOBILE PUSH
+      if (isNativeApp) {
+        const token = await requestNativePushToken();
+
+        if (!token) {
+          throw new Error("Unable to get mobile push token.");
+        }
+
+        const response = await fetch("/api/notifications/native-subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          cache: "no-store",
+          body: JSON.stringify({ token }),
+        });
+
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.message || "Unable to save mobile push token."
+          );
+        }
+
+        setNotificationsEnabled(true);
+        await update({ expoPushEnabled: true });
+        toast.success("Mobile notifications enabled.");
+        return;
+      }
+
+      // WEB PUSH
+      const unsupported = getBrowserSupport();
+      if (unsupported) {
+        throw new Error(unsupported);
+      }
+
+      const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+      if (!publicKey) {
+        throw new Error("VAPID public key is missing.");
+      }
+
+      let permission = Notification.permission;
+      if (permission === "default") {
+        permission = await Notification.requestPermission();
+      }
+
+      if (permission !== "granted") {
+        throw new Error(
+          permission === "denied"
+            ? "Notifications are blocked. Allow them in browser settings."
+            : "Notification permission was not granted."
+        );
+      }
+
+      const applicationServerKey = urlBase64ToUint8Array(publicKey);
+
+      await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const registration = await navigator.serviceWorker.ready;
+
+      let subscription = await registration.pushManager.getSubscription();
+
+      if (subscription) {
+        const existingKey = subscription.options?.applicationServerKey;
+        const existingPublicKey = existingKey
+          ? arrayBufferToBase64Url(existingKey)
+          : "";
+        const newPublicKey = arrayBufferToBase64Url(applicationServerKey);
+
+        if (existingPublicKey && existingPublicKey !== newPublicKey) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+      }
+
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        });
+      }
+
+      const response = await fetch("/api/notifications/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
+        body: JSON.stringify(subscription.toJSON()),
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Unable to save push subscription.");
+      }
+
+      setNotificationsEnabled(true);
+      await update({ webPushEnabled: true });
+      toast.success(
+        data.message || "Push notifications enabled successfully."
+      );
+    } catch (err) {
+      console.error("Enable notification error:", err);
+      const msg = err.message || "Something went wrong.";
+      setNotificationError(msg);
+      toast.error(msg);
+    } finally {
+      setNotificationLoading(false);
+    }
+  };
+
   const loadProfile = useCallback(
     async ({ force = false } = {}) => {
       if (status === "loading") return;
@@ -184,9 +532,7 @@ export default function OwnerEditProfilePage() {
 
       setError("");
 
-      const cached = cacheKey
-        ? ownerProfileCache.get(cacheKey)
-        : null;
+      const cached = cacheKey ? ownerProfileCache.get(cacheKey) : null;
 
       if (
         !force &&
@@ -233,11 +579,7 @@ export default function OwnerEditProfilePage() {
 
         if (cacheKey) {
           if (force) invalidateProfileCache(cacheKey);
-
-          loadedForm = await getCachedProfile(
-            cacheKey,
-            fetchProfile
-          );
+          loadedForm = await getCachedProfile(cacheKey, fetchProfile);
         } else {
           loadedForm = await fetchProfile();
         }
@@ -249,10 +591,7 @@ export default function OwnerEditProfilePage() {
         setForm(loadedForm);
         setInitialForm(loadedForm);
 
-        if (
-          loadedForm.phone &&
-          MOBILE_REGEX.test(loadedForm.phone)
-        ) {
+        if (loadedForm.phone && MOBILE_REGEX.test(loadedForm.phone)) {
           setPhoneStatus("available");
           setPhoneMessage("Your current mobile number is saved.");
         } else if (loadedForm.phone) {
@@ -266,7 +605,6 @@ export default function OwnerEditProfilePage() {
         setProfileLoaded(true);
       } catch (err) {
         if (currentRequest !== loadRequest.current) return;
-
         setError(err.message || "Something went wrong.");
       } finally {
         if (currentRequest === loadRequest.current) {
@@ -292,14 +630,11 @@ export default function OwnerEditProfilePage() {
     setPaymentLoading(true);
 
     try {
-      const response = await fetch(
-        "/api/owner/edit?type=payment",
-        {
-          method: "GET",
-          cache: "no-store",
-          credentials: "same-origin",
-        }
-      );
+      const response = await fetch("/api/owner/edit?type=payment", {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+      });
 
       const data = await readJsonResponse(
         response,
@@ -331,8 +666,7 @@ export default function OwnerEditProfilePage() {
     setSuccess("");
   };
 
-  const phoneChanged =
-    form.phone.trim() !== initialPhone.current;
+  const phoneChanged = form.phone.trim() !== initialPhone.current;
 
   useEffect(() => {
     if (!profileLoaded) return;
@@ -443,14 +777,11 @@ export default function OwnerEditProfilePage() {
 
     try {
       const payload = { name };
-
       if (changedPhone) payload.phone = phone;
 
       const response = await fetch("/api/owner/edit", {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
         body: JSON.stringify(payload),
       });
@@ -502,9 +833,7 @@ export default function OwnerEditProfilePage() {
   const paymentRequest = async (method, body) => {
     const response = await fetch("/api/owner/edit", {
       method,
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
       body: JSON.stringify(body),
     });
@@ -523,11 +852,9 @@ export default function OwnerEditProfilePage() {
   // Add bank
   const handleAddBank = async (event) => {
     event.preventDefault();
-
     if (paymentSaving) return;
 
     setPaymentSaving(true);
-
     try {
       const data = await paymentRequest("POST", {
         type: "bank",
@@ -535,7 +862,6 @@ export default function OwnerEditProfilePage() {
       });
 
       toast.success(data.message || "Bank account added.");
-
       setBankForm(EMPTY_BANK);
       setShowBankForm(false);
       setShowAccountNumber(false);
@@ -549,11 +875,9 @@ export default function OwnerEditProfilePage() {
   // Add UPI
   const handleAddUpi = async (event) => {
     event.preventDefault();
-
     if (paymentSaving) return;
 
     setPaymentSaving(true);
-
     try {
       const data = await paymentRequest("POST", {
         type: "upi",
@@ -561,7 +885,6 @@ export default function OwnerEditProfilePage() {
       });
 
       toast.success(data.message || "UPI ID added.");
-
       setUpiForm(EMPTY_UPI);
       setShowUpiForm(false);
     } catch (err) {
@@ -576,7 +899,6 @@ export default function OwnerEditProfilePage() {
     if (paymentSaving) return;
 
     setPaymentSaving(true);
-
     try {
       const data = await paymentRequest("PATCH", {
         action: "set-primary",
@@ -599,17 +921,11 @@ export default function OwnerEditProfilePage() {
     const confirmed = window.confirm(
       "Are you sure you want to remove this payment method?"
     );
-
     if (!confirmed) return;
 
     setPaymentSaving(true);
-
     try {
-      const data = await paymentRequest("DELETE", {
-        type,
-        id,
-      });
-
+      const data = await paymentRequest("DELETE", { type, id });
       toast.success(data.message || "Payment method removed.");
     } catch (err) {
       toast.error(err.message || "Unable to remove payment method.");
@@ -644,7 +960,6 @@ export default function OwnerEditProfilePage() {
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-8 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-3xl">
-
         <button
           type="button"
           onClick={() => router.push("/owner/dashboard")}
@@ -656,7 +971,6 @@ export default function OwnerEditProfilePage() {
 
         {/* PROFILE SECTION */}
         <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-
           <div className="bg-indigo-600 px-6 py-8 text-white sm:px-9">
             <div className="flex items-center gap-4">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15">
@@ -674,10 +988,7 @@ export default function OwnerEditProfilePage() {
             </div>
           </div>
 
-          <form
-            onSubmit={handleSubmit}
-            className="space-y-6 p-6 sm:p-9"
-          >
+          <form onSubmit={handleSubmit} className="space-y-6 p-6 sm:p-9">
             {error && (
               <div
                 role="alert"
@@ -699,7 +1010,10 @@ export default function OwnerEditProfilePage() {
             )}
 
             <div>
-              <label htmlFor="name" className="mb-2 block text-sm font-semibold text-slate-700">
+              <label
+                htmlFor="name"
+                className="mb-2 block text-sm font-semibold text-slate-700"
+              >
                 Full name
               </label>
 
@@ -720,7 +1034,10 @@ export default function OwnerEditProfilePage() {
             </div>
 
             <div>
-              <label htmlFor="email" className="mb-2 block text-sm font-semibold text-slate-700">
+              <label
+                htmlFor="email"
+                className="mb-2 block text-sm font-semibold text-slate-700"
+              >
                 Email address
               </label>
 
@@ -742,7 +1059,10 @@ export default function OwnerEditProfilePage() {
             </div>
 
             <div>
-              <label htmlFor="phone" className="mb-2 block text-sm font-semibold text-slate-700">
+              <label
+                htmlFor="phone"
+                className="mb-2 block text-sm font-semibold text-slate-700"
+              >
                 Mobile number
               </label>
 
@@ -766,7 +1086,11 @@ export default function OwnerEditProfilePage() {
                 />
               </div>
 
-              <p className={`mt-2 flex items-start gap-1.5 text-xs ${statusColor[phoneStatus] || "text-slate-500"}`}>
+              <p
+                className={`mt-2 flex items-start gap-1.5 text-xs ${
+                  statusColor[phoneStatus] || "text-slate-500"
+                }`}
+              >
                 {phoneStatus === "checking" ? (
                   <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" />
                 ) : phoneStatus === "available" ? (
@@ -814,9 +1138,92 @@ export default function OwnerEditProfilePage() {
           </form>
         </section>
 
+        {/* NOTIFICATION SETTINGS SECTION */}
+        <section className="mt-7 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+          <div className="px-6 py-6 sm:px-9">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`flex h-12 w-12 items-center justify-center rounded-2xl transition-colors ${
+                    notificationsEnabled
+                      ? "bg-indigo-50 text-indigo-600"
+                      : "bg-slate-100 text-slate-400"
+                  }`}
+                >
+                  {!notificationStatusChecked || notificationLoading ? (
+                    <LoaderCircle className="h-6 w-6 animate-spin text-indigo-600" />
+                  ) : notificationsEnabled ? (
+                    <Bell className="h-6 w-6" />
+                  ) : (
+                    <BellOff className="h-6 w-6" />
+                  )}
+                </div>
+
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    Notifications
+                  </h2>
+                  <p className="mt-0.5 text-sm text-slate-500">
+                    {!notificationStatusChecked
+                      ? "Checking notification status..."
+                      : notificationsEnabled
+                        ? "Booking and queue updates are enabled."
+                        : "Enable notifications to receive booking and queue updates."}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={notificationsEnabled}
+                aria-label={
+                  notificationsEnabled
+                    ? "Disable notifications"
+                    : "Enable notifications"
+                }
+                disabled={!notificationStatusChecked || notificationLoading}
+                onClick={handleToggleNotifications}
+                className="inline-flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <span>
+                  {notificationLoading
+                    ? notificationsEnabled
+                      ? "Disabling..."
+                      : "Enabling..."
+                    : notificationsEnabled
+                      ? "Enabled"
+                      : "Disabled"}
+                </span>
+
+                <span
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                    notificationsEnabled ? "bg-indigo-600" : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                      notificationsEnabled ? "translate-x-6" : "translate-x-1"
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
+
+            {notificationError && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>{notificationError}</p>
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* PAYMENT DETAILS SECTION */}
         <section className="mt-7 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-
           <div className="border-b border-slate-100 px-6 py-6 sm:px-9">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -839,22 +1246,21 @@ export default function OwnerEditProfilePage() {
                 disabled={paymentLoading}
                 className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
               >
-                <RefreshCw className={`h-4 w-4 ${paymentLoading ? "animate-spin" : ""}`} />
+                <RefreshCw
+                  className={`h-4 w-4 ${paymentLoading ? "animate-spin" : ""}`}
+                />
                 Refresh
               </button>
             </div>
           </div>
 
           <div className="space-y-8 p-6 sm:p-9">
-
             {/* BANK ACCOUNTS */}
             <div>
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Landmark className="h-5 w-5 text-indigo-600" />
-                  <h3 className="font-bold text-slate-800">
-                    Bank accounts
-                  </h3>
+                  <h3 className="font-bold text-slate-800">Bank accounts</h3>
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-500">
                     {bankAccounts.length}/10
                   </span>
@@ -925,7 +1331,9 @@ export default function OwnerEditProfilePage() {
                             </p>
                             <p className="mt-1 text-xs capitalize text-slate-500">
                               {account.accountType} account
-                              {account.branchName ? ` • ${account.branchName}` : ""}
+                              {account.branchName
+                                ? ` • ${account.branchName}`
+                                : ""}
                             </p>
                           </div>
                         </div>
@@ -935,7 +1343,9 @@ export default function OwnerEditProfilePage() {
                             <button
                               type="button"
                               disabled={paymentSaving}
-                              onClick={() => handleSetPrimary("bank", account.id)}
+                              onClick={() =>
+                                handleSetPrimary("bank", account.id)
+                              }
                               title="Make primary"
                               className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:border-indigo-200 hover:text-indigo-600 disabled:opacity-50"
                             >
@@ -946,7 +1356,9 @@ export default function OwnerEditProfilePage() {
                           <button
                             type="button"
                             disabled={paymentSaving}
-                            onClick={() => handleDeletePayment("bank", account.id)}
+                            onClick={() =>
+                              handleDeletePayment("bank", account.id)
+                            }
                             title="Remove bank account"
                             className="rounded-lg border border-red-100 p-2 text-red-500 hover:bg-red-50 disabled:opacity-50"
                           >
@@ -990,7 +1402,12 @@ export default function OwnerEditProfilePage() {
                       required
                       maxLength={100}
                       value={bankForm.accountHolderName}
-                      onChange={(e) => setBankForm((p) => ({ ...p, accountHolderName: e.target.value }))}
+                      onChange={(e) =>
+                        setBankForm((p) => ({
+                          ...p,
+                          accountHolderName: e.target.value,
+                        }))
+                      }
                       placeholder="Name as registered with bank"
                       className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
                     />
@@ -1005,7 +1422,14 @@ export default function OwnerEditProfilePage() {
                         required
                         inputMode="numeric"
                         value={bankForm.accountNumber}
-                        onChange={(e) => setBankForm((p) => ({ ...p, accountNumber: e.target.value.replace(/\D/g, "").slice(0, 18) }))}
+                        onChange={(e) =>
+                          setBankForm((p) => ({
+                            ...p,
+                            accountNumber: e.target.value
+                              .replace(/\D/g, "")
+                              .slice(0, 18),
+                          }))
+                        }
                         type={showAccountNumber ? "text" : "password"}
                         placeholder="Enter account number"
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 pr-12 text-sm outline-none focus:border-indigo-500"
@@ -1015,7 +1439,11 @@ export default function OwnerEditProfilePage() {
                         onClick={() => setShowAccountNumber((p) => !p)}
                         className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500"
                       >
-                        {showAccountNumber ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        {showAccountNumber ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
                       </button>
                     </div>
                   </div>
@@ -1028,7 +1456,14 @@ export default function OwnerEditProfilePage() {
                       required
                       inputMode="numeric"
                       value={bankForm.confirmAccountNumber}
-                      onChange={(e) => setBankForm((p) => ({ ...p, confirmAccountNumber: e.target.value.replace(/\D/g, "").slice(0, 18) }))}
+                      onChange={(e) =>
+                        setBankForm((p) => ({
+                          ...p,
+                          confirmAccountNumber: e.target.value
+                            .replace(/\D/g, "")
+                            .slice(0, 18),
+                        }))
+                      }
                       type={showAccountNumber ? "text" : "password"}
                       placeholder="Re-enter account number"
                       className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
@@ -1044,7 +1479,14 @@ export default function OwnerEditProfilePage() {
                         required
                         maxLength={11}
                         value={bankForm.ifscCode}
-                        onChange={(e) => setBankForm((p) => ({ ...p, ifscCode: e.target.value.toUpperCase().replace(/\s/g, "") }))}
+                        onChange={(e) =>
+                          setBankForm((p) => ({
+                            ...p,
+                            ifscCode: e.target.value
+                              .toUpperCase()
+                              .replace(/\s/g, ""),
+                          }))
+                        }
                         placeholder="SBIN0001234"
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm uppercase outline-none focus:border-indigo-500"
                       />
@@ -1058,7 +1500,12 @@ export default function OwnerEditProfilePage() {
                         required
                         maxLength={100}
                         value={bankForm.bankName}
-                        onChange={(e) => setBankForm((p) => ({ ...p, bankName: e.target.value }))}
+                        onChange={(e) =>
+                          setBankForm((p) => ({
+                            ...p,
+                            bankName: e.target.value,
+                          }))
+                        }
                         placeholder="Bank name"
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
                       />
@@ -1071,7 +1518,12 @@ export default function OwnerEditProfilePage() {
                       <input
                         maxLength={100}
                         value={bankForm.branchName}
-                        onChange={(e) => setBankForm((p) => ({ ...p, branchName: e.target.value }))}
+                        onChange={(e) =>
+                          setBankForm((p) => ({
+                            ...p,
+                            branchName: e.target.value,
+                          }))
+                        }
                         placeholder="Branch name"
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
                       />
@@ -1083,7 +1535,12 @@ export default function OwnerEditProfilePage() {
                       </label>
                       <select
                         value={bankForm.accountType}
-                        onChange={(e) => setBankForm((p) => ({ ...p, accountType: e.target.value }))}
+                        onChange={(e) =>
+                          setBankForm((p) => ({
+                            ...p,
+                            accountType: e.target.value,
+                          }))
+                        }
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
                       >
                         <option value="savings">Savings</option>
@@ -1097,7 +1554,11 @@ export default function OwnerEditProfilePage() {
                     disabled={paymentSaving}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                   >
-                    {paymentSaving ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                    {paymentSaving ? (
+                      <LoaderCircle className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Plus className="h-4 w-4" />
+                    )}
                     {paymentSaving ? "Adding..." : "Add bank account"}
                   </button>
                 </form>
@@ -1111,9 +1572,7 @@ export default function OwnerEditProfilePage() {
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Wallet className="h-5 w-5 text-indigo-600" />
-                  <h3 className="font-bold text-slate-800">
-                    UPI IDs
-                  </h3>
+                  <h3 className="font-bold text-slate-800">UPI IDs</h3>
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-500">
                     {upiIds.length}/10
                   </span>
@@ -1212,9 +1671,7 @@ export default function OwnerEditProfilePage() {
                   className="mt-4 space-y-4 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-5"
                 >
                   <div className="flex items-center justify-between">
-                    <h4 className="font-bold text-slate-800">
-                      Add UPI ID
-                    </h4>
+                    <h4 className="font-bold text-slate-800">Add UPI ID</h4>
                     <button
                       type="button"
                       onClick={() => {
@@ -1234,7 +1691,12 @@ export default function OwnerEditProfilePage() {
                     <input
                       required
                       value={upiForm.upiId}
-                      onChange={(e) => setUpiForm((p) => ({ ...p, upiId: e.target.value.trim() }))}
+                      onChange={(e) =>
+                        setUpiForm((p) => ({
+                          ...p,
+                          upiId: e.target.value.trim(),
+                        }))
+                      }
                       placeholder="yourname@okaxis"
                       className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
                     />
@@ -1247,7 +1709,12 @@ export default function OwnerEditProfilePage() {
                     <input
                       maxLength={100}
                       value={upiForm.displayName}
-                      onChange={(e) => setUpiForm((p) => ({ ...p, displayName: e.target.value }))}
+                      onChange={(e) =>
+                        setUpiForm((p) => ({
+                          ...p,
+                          displayName: e.target.value,
+                        }))
+                      }
                       placeholder="Business UPI"
                       className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
                     />
@@ -1258,16 +1725,16 @@ export default function OwnerEditProfilePage() {
                     disabled={paymentSaving}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                   >
-                    {paymentSaving ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                    {paymentSaving ? (
+                      <LoaderCircle className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Plus className="h-4 w-4" />
+                    )}
                     {paymentSaving ? "Adding..." : "Add UPI ID"}
                   </button>
                 </form>
               )}
             </div>
-
-            
-           
-
           </div>
         </section>
       </div>

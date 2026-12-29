@@ -7,9 +7,7 @@ import webpush from "web-push";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import clientPromise from "@/lib/mongodb";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+ 
 
 const DATABASE_NAME = "rahul";
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";

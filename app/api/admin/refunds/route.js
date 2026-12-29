@@ -1,11 +1,8 @@
-
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
-
- 
 
 const REFUND_COLLECTION = "refunds";
 
@@ -531,11 +528,11 @@ function getSummary(refunds) {
 // --------------------------------------------------
 
 export async function GET(request) {
+  // 1. ADMIN AUTHENTICATION (moved above try)
+  const admin = await getAdminSession();
+  const { searchParams } = new URL(request.url);
+
   try {
-    // 1. ADMIN AUTHENTICATION
-
-    const admin = await getAdminSession();
-
     if (!admin) {
       return json(
         {
@@ -547,9 +544,6 @@ export async function GET(request) {
     }
 
     // 2. QUERY PARAMETERS
-
-    const { searchParams } = new URL(request.url);
-
     const search = (
       searchParams.get("search") || ""
     )

@@ -703,6 +703,7 @@ export async function GET(req) {
             image: 1,
             isVerified: 1,
             isConfigured: 1,
+            deliveryMethod:1,
             isActive: 1,
             createdAt: 1,
             updatedAt: 1,
@@ -728,6 +729,7 @@ export async function GET(req) {
       isConfigured: owner.isConfigured === true,
 
       isActive: owner.isActive !== false,
+      deliveryMethod:owner.deliveryMethod,
 
       createdAt: sanitizeDocument(owner.createdAt),
       updatedAt: sanitizeDocument(owner.updatedAt),

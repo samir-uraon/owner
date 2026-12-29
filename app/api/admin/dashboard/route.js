@@ -1,9 +1,7 @@
-
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
 
- export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const session = await getAdminSession();
@@ -32,7 +30,6 @@ export async function GET() {
     ] = await Promise.all([
       db.collection("users").countDocuments(),
       db.collection("owners").countDocuments(),
-
       Promise.all(
         businessCollections.map((name) =>
           db.collection(name).countDocuments()
@@ -60,6 +57,15 @@ export async function GET() {
       },
     });
   } catch (error) {
+    // Let Next.js handle internal prerender/dynamic bailout signals silently
+    if (
+      error?.digest === "HANGING_PROMISE_REJECTION" ||
+      error?.digest === "NEXT_PRERENDER_INTERRUPTED" ||
+      error?.digest === "DYNAMIC_SERVER_USAGE"
+    ) {
+      throw error;
+    }
+
     console.error("Admin dashboard error:", error);
 
     return NextResponse.json(

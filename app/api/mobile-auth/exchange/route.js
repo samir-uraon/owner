@@ -3,9 +3,6 @@ import { encode } from "next-auth/jwt";
 import crypto from "crypto";
 import clientPromise from "@/lib/mongodb";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-
 const SESSION_MAX_AGE = 30 * 24 * 60 * 60; // 30 days
 
 const ALLOWED_COOKIE_NAMES = new Set([
@@ -16,8 +13,9 @@ const ALLOWED_COOKIE_NAMES = new Set([
 ]);
 
 export async function GET(req) {
+  const { searchParams } = new URL(req.url);
+
   try {
-    const { searchParams } = new URL(req.url);
     const code = searchParams.get("code");
 
     if (!code || code.length > 200) {
@@ -73,12 +71,12 @@ export async function GET(req) {
     const tokenPayload = {
       sub: String(user.id),
       id: String(user.id),
-  name: user.name || "",
-  email: user.email || "",
-  role: user.role || "",
-  phone: user.phone || "",
-  isConfigured: user.isConfigured ?? false,
-  webPushEnabled: user.webPushEnabled === true,
+      name: user.name || "",
+      email: user.email || "",
+      role: user.role || "",
+      phone: user.phone || "",
+      isConfigured: user.isConfigured ?? false,
+      webPushEnabled: user.webPushEnabled === true,
     };
 
     // Auth.js v5 (authjs.* cookies) uses the cookie name as salt.

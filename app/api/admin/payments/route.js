@@ -1,9 +1,6 @@
- 
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
-
- 
 
 const DATABASE_NAME = process.env.MONGODB || "rahul";
 const PAYMENT_COLLECTION = "paymentRecord";
@@ -20,7 +17,8 @@ const PRIVATE_FIELDS = {
 function value(...values) {
   return (
     values.find(
-      (item) => item !== undefined &&
+      (item) =>
+        item !== undefined &&
         item !== null &&
         item !== ""
     ) ?? null
@@ -174,10 +172,11 @@ function normalizePayment(doc) {
 }
 
 export async function GET(req) {
-  try {
-    // 1. Admin authentication
-    const admin = await getAdminSession();
+  // 1. Admin authentication (moved above try)
+  const admin = await getAdminSession();
+  const { searchParams } = new URL(req.url);
 
+  try {
     if (!admin) {
       return NextResponse.json(
         {
@@ -189,8 +188,6 @@ export async function GET(req) {
     }
 
     // 2. Query parameters
-    const { searchParams } = new URL(req.url);
-
     const search = searchParams.get("search")?.trim() || "";
     const status = searchParams.get("status") || "all";
 
@@ -311,7 +308,6 @@ export async function GET(req) {
         },
       }
     );
-
   } catch (error) {
     console.error("Admin payments API error:", error);
 

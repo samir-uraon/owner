@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { ObjectId } from "mongodb";
@@ -151,11 +150,11 @@ function normalizeCustomer(record) {
 }
 
 export async function GET(request) {
-  try {
- 
-    // 1. Authenticate owner
-    const session = await getServerSession(authOptions);
+  // 1. Authenticate owner & read URL params (moved above try)
+  const session = await getServerSession(authOptions);
+  const { searchParams } = new URL(request.url);
 
+  try {
     if (!session?.user?.id) {
       return json(
         {
@@ -177,8 +176,6 @@ export async function GET(request) {
     }
 
     // 2. Read request parameters
-    const { searchParams } = new URL(request.url);
-
     const requestedMemberId = searchParams.get("memberId");
     const requestedBusinessId = searchParams.get("businessId");
     const requestedCategory = searchParams.get("category");

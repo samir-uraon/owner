@@ -15,12 +15,16 @@ import {
   Mail,
   RefreshCw,
   ShieldCheck,
-  User,
+  Smartphone,
   X,
 } from "lucide-react";
 
 const OTP_LENGTH = 6;
 const RESEND_SECONDS = 30;
+
+// ==========================================
+// VALIDATION
+// ==========================================
 
 function normalizeRole(role) {
   const value = String(role || "owner").toLowerCase().trim();
@@ -30,9 +34,21 @@ function normalizeRole(role) {
     : "owner";
 }
 
+function isValidIndianMobile(value) {
+  return /^[6-9]\d{9}$/.test(value);
+}
+
+function isValidEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value);
+}
+
 function getErrorMessage(data, fallback) {
   return data?.message || data?.error || fallback;
 }
+
+// ==========================================
+// COMPONENT
+// ==========================================
 
 export default function ForgotPasswordModal({
   isOpen,
@@ -50,10 +66,9 @@ export default function ForgotPasswordModal({
 
   const [step, setStep] = useState(1);
   const [identifier, setIdentifier] = useState("");
+  const [deliveryMethod, setDeliveryMethod] = useState("sms");
 
-  const [otp, setOtp] = useState(
-    Array(OTP_LENGTH).fill("")
-  );
+  const [otp, setOtp] = useState(Array(OTP_LENGTH).fill(""));
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -67,12 +82,52 @@ export default function ForgotPasswordModal({
 
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-
   const [resetComplete, setResetComplete] = useState(false);
 
   useEffect(() => {
     defaultIdentifierRef.current = defaultIdentifier;
   }, [defaultIdentifier]);
+
+  // ==========================================
+  // VALIDATE IDENTIFIER
+  // ==========================================
+
+  const validateIdentifier = (value, method) => {
+    const cleanValue = value.trim();
+
+    if (!cleanValue) {
+      return method === "sms"
+        ? "Enter your registered mobile number."
+        : "Enter your registered email address.";
+    }
+
+    if (method === "sms" && !isValidIndianMobile(cleanValue)) {
+      return "Enter a valid 10-digit Indian mobile number.";
+    }
+
+    if (method === "email" && !isValidEmail(cleanValue)) {
+      return "Enter a valid email address.";
+    }
+
+    return "";
+  };
+
+  // ==========================================
+  // DELIVERY METHOD CHANGE
+  // ==========================================
+
+  const handleDeliveryMethodChange = (method) => {
+    if (loading || resending) return;
+
+    setDeliveryMethod(method);
+    setIdentifier("");
+    setError("");
+    setSuccessMessage("");
+  };
+
+  // ==========================================
+  // TIMERS
+  // ==========================================
 
   const clearTimers = useCallback(() => {
     if (resendTimerRef.current) {
@@ -91,6 +146,8 @@ export default function ForgotPasswordModal({
 
     setStep(1);
     setIdentifier(defaultIdentifierRef.current || "");
+
+    setDeliveryMethod("sms");
 
     setOtp(Array(OTP_LENGTH).fill(""));
 
@@ -142,7 +199,6 @@ export default function ForgotPasswordModal({
     if (!isOpen) return;
 
     const previousOverflow = document.body.style.overflow;
-
     document.body.style.overflow = "hidden";
 
     return () => {
@@ -192,12 +248,13 @@ export default function ForgotPasswordModal({
   const handleSendOtp = async (event) => {
     event?.preventDefault();
 
-    if (!identifier.trim()) {
-      setError(
-        normalizedRole === "owner"
-          ? "Enter your registered email or mobile number."
-          : "Enter your registered email, mobile number, or ID."
-      );
+    const validationError = validateIdentifier(
+      identifier,
+      deliveryMethod
+    );
+
+    if (validationError) {
+      setError(validationError);
       return;
     }
 
@@ -210,21 +267,17 @@ export default function ForgotPasswordModal({
     setSuccessMessage("");
 
     try {
-      const response = await fetch(
-        "/api/auth/forgot-password",
-        {
-          method: "POST",
-
-          headers: {
-            "Content-Type": "application/json",
-          },
-
-          body: JSON.stringify({
-            identifier: identifier.trim(),
-            accountType: normalizedRole,
-          }),
-        }
-      );
+      const response = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          accountType: normalizedRole,
+          deliveryMethod,
+        }),
+      });
 
       const data = await response.json().catch(() => ({}));
 
@@ -238,14 +291,12 @@ export default function ForgotPasswordModal({
       }
 
       setStep(2);
-
       setOtp(Array(OTP_LENGTH).fill(""));
       setPassword("");
       setConfirmPassword("");
 
       setSuccessMessage(
-        data.message ||
-          "Verification code sent to your registered email address."
+        data.message || "Verification code sent successfully."
       );
 
       startResendCountdown();
@@ -253,77 +304,84 @@ export default function ForgotPasswordModal({
       focusTimerRef.current = setTimeout(() => {
         otpRefs.current[0]?.focus();
       }, 150);
-
     } catch (err) {
-      setError(
-        err.message || "Something went wrong. Please try again."
-      );
+      setError(err.message || "Something went wrong. Please try again.");
     } finally {
       requestRef.current = false;
       setLoading(false);
     }
   };
 
-  // ==========================================
-  // RESEND OTP
-  // ==========================================
+// ==========================================
+// RESEND FORGOT PASSWORD OTP
+// ==========================================
 
-  const handleResendOtp = async () => {
-    if (resendCountdown > 0 || requestRef.current) return;
+const handleResendOtp = async () => {
+  if (resendCountdown > 0 || requestRef.current) return;
 
-    requestRef.current = true;
+  requestRef.current = true;
 
-    setResending(true);
-    setError("");
-    setSuccessMessage("");
+  setResending(true);
+  setError("");
+  setSuccessMessage("");
 
-    try {
-      const response = await fetch(
-        "/api/auth/forgot-password",
-        {
-          method: "POST",
+  try {
+    const response = await fetch("/api/auth/forgot-password", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        identifier: identifier.trim(),
+        accountType: normalizedRole,
+        deliveryMethod,
+      }),
+    });
 
-          headers: {
-            "Content-Type": "application/json",
-          },
+    const data = await response.json().catch(() => ({}));
 
-          body: JSON.stringify({
-            identifier: identifier.trim(),
-            accountType: normalizedRole,
-          }),
-        }
-      );
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(
-          getErrorMessage(
-            data,
-            "Unable to resend the code. Please try again."
-          )
-        );
+    if (!response.ok || !data.success) {
+      // Respect server-side resend cooldown
+      if (response.status === 429) {
+        const seconds = Number(data.resendAfter) || 30;
+        startResendCountdown(seconds);
       }
 
-      setOtp(Array(OTP_LENGTH).fill(""));
-
-      setSuccessMessage(
-        data.message || "A new verification code has been sent."
+      throw new Error(
+        getErrorMessage(
+          data,
+          "Unable to resend the code. Please try again."
+        )
       );
-
-      startResendCountdown();
-
-      focusTimerRef.current = setTimeout(() => {
-        otpRefs.current[0]?.focus();
-      }, 100);
-
-    } catch (err) {
-      setError(err.message || "Unable to resend the code.");
-    } finally {
-      requestRef.current = false;
-      setResending(false);
     }
-  };
+
+    // Clear previous OTP
+    setOtp(Array(OTP_LENGTH).fill(""));
+
+    // Success message
+    setSuccessMessage(
+      data.message || "A new verification code has been sent."
+    );
+
+    // Start countdown using server response
+    startResendCountdown(Number(data.resendAfter) || 30);
+
+    // Focus first OTP input
+    if (focusTimerRef.current) {
+      clearTimeout(focusTimerRef.current);
+    }
+
+    focusTimerRef.current = setTimeout(() => {
+      otpRefs.current[0]?.focus();
+    }, 100);
+
+  } catch (err) {
+    setError(err.message || "Unable to resend the code.");
+  } finally {
+    requestRef.current = false;
+    setResending(false);
+  }
+};
 
   // ==========================================
   // OTP INPUT
@@ -337,11 +395,8 @@ export default function ForgotPasswordModal({
 
     if (!digits) {
       setOtp((current) =>
-        current.map((value, i) =>
-          i === index ? "" : value
-        )
+        current.map((value, i) => (i === index ? "" : value))
       );
-
       return;
     }
 
@@ -357,9 +412,7 @@ export default function ForgotPasswordModal({
         next[index + offset] = digit;
       });
 
-      const nextEmptyIndex = next.findIndex(
-        (value) => !value
-      );
+      const nextEmptyIndex = next.findIndex((value) => !value);
 
       focusTimerRef.current = setTimeout(() => {
         if (nextEmptyIndex !== -1) {
@@ -377,9 +430,7 @@ export default function ForgotPasswordModal({
     if (event.key === "Backspace") {
       if (otp[index]) {
         setOtp((current) =>
-          current.map((value, i) =>
-            i === index ? "" : value
-          )
+          current.map((value, i) => (i === index ? "" : value))
         );
       } else if (index > 0) {
         otpRefs.current[index - 1]?.focus();
@@ -412,10 +463,7 @@ export default function ForgotPasswordModal({
       )
     );
 
-    const focusIndex = Math.min(
-      pasted.length,
-      OTP_LENGTH
-    ) - 1;
+    const focusIndex = Math.min(pasted.length, OTP_LENGTH) - 1;
 
     focusTimerRef.current = setTimeout(() => {
       otpRefs.current[Math.max(focusIndex, 0)]?.focus();
@@ -435,21 +483,17 @@ export default function ForgotPasswordModal({
     const code = otp.join("");
 
     if (code.length !== OTP_LENGTH) {
-      setError(
-        "Enter the complete six-digit verification code."
-      );
+      setError("Enter the complete six-digit verification code.");
 
       otpRefs.current[
-        otp.findIndex((digit) => !digit)
+        Math.max(0, otp.findIndex((digit) => !digit))
       ]?.focus();
 
       return;
     }
 
     if (password.length < 8) {
-      setError(
-        "Your password must contain at least 8 characters."
-      );
+      setError("Your password must contain at least 8 characters.");
       return;
     }
 
@@ -464,24 +508,19 @@ export default function ForgotPasswordModal({
     setLoading(true);
 
     try {
-      const response = await fetch(
-        "/api/auth/reset-password",
-        {
-          method: "POST",
-
-          headers: {
-            "Content-Type": "application/json",
-          },
-
-          body: JSON.stringify({
-            identifier: identifier.trim(),
-            accountType: normalizedRole,
-            otp: code,
-            password,
-            confirmPassword,
-          }),
-        }
-      );
+      const response = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          accountType: normalizedRole,
+          otp: code,
+          password,
+          confirmPassword,
+        }),
+      });
 
       const data = await response.json().catch(() => ({}));
 
@@ -502,14 +541,10 @@ export default function ForgotPasswordModal({
       setConfirmPassword("");
 
       setSuccessMessage(
-        data.message ||
-          "Your password has been updated successfully."
+        data.message || "Your password has been updated successfully."
       );
-
     } catch (err) {
-      setError(
-        err.message || "Unable to reset your password."
-      );
+      setError(err.message || "Unable to reset your password.");
     } finally {
       requestRef.current = false;
       setLoading(false);
@@ -528,16 +563,6 @@ export default function ForgotPasswordModal({
     doctor: "Doctor account",
   }[normalizedRole];
 
-  const identifierLabel =
-    normalizedRole === "owner"
-      ? "Email address or mobile number"
-      : "Email, mobile number, or ID";
-
-  const identifierPlaceholder =
-    normalizedRole === "owner"
-      ? "Enter email or mobile number"
-      : "Enter email, mobile number, or ID";
-
   const inputClass =
     "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10";
 
@@ -553,19 +578,21 @@ export default function ForgotPasswordModal({
 
   const subtitle =
     step === 1
-      ? "Enter the details linked to your account."
+      ? "Enter your details and choose how to receive your OTP."
       : step === 2
         ? "Enter your verification code and choose a new password."
         : "Your account is ready. You can sign in with your new password.";
+
+  const identifierIsValid = deliveryMethod === "sms"
+    ? isValidIndianMobile(identifier.trim())
+    : isValidEmail(identifier.trim());
 
   // ==========================================
   // UI
   // ==========================================
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-sm sm:p-5"
-    >
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-sm sm:p-5">
       <div
         role="dialog"
         aria-modal="true"
@@ -575,7 +602,6 @@ export default function ForgotPasswordModal({
         {/* HEADER */}
 
         <div className="relative shrink-0 border-b border-slate-100 px-5 pb-5 pt-5 sm:px-7 sm:pt-6">
-
           <button
             type="button"
             onClick={closeModal}
@@ -587,7 +613,6 @@ export default function ForgotPasswordModal({
           </button>
 
           <div className="mb-5 flex items-center gap-3">
-
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/20">
               {step === 3 ? (
                 <CheckCircle2 size={22} />
@@ -600,45 +625,38 @@ export default function ForgotPasswordModal({
               <p className="text-base font-bold tracking-tight text-slate-900">
                 Zeriy
               </p>
-
               <p className="mt-0.5 text-xs text-slate-500">
                 {roleLabel}
               </p>
             </div>
-
           </div>
 
-          <div className="mb-4 flex items-center gap-2">
-
+          <div className="mb-2 flex items-center gap-2">
             {[1, 2, 3].map((item) => (
               <div
                 key={item}
                 className={`h-1 flex-1 rounded-full transition-colors ${
-                  item <= step
-                    ? "bg-indigo-600"
-                    : "bg-slate-100"
+                  item <= step ? "bg-indigo-600" : "bg-slate-100"
                 }`}
               />
             ))}
-
           </div>
 
           <h2
             id="forgot-password-title"
-            className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl"
+            className="text-xl font-bold tracking-tight text-slate-900 sm:text-xl"
           >
             {title}
           </h2>
 
-          <p className="mt-1.5 max-w-[330px] text-sm leading-5 text-slate-500">
+          <p className=" max-w-full text-xs leading-5 text-slate-500">
             {subtitle}
           </p>
-
         </div>
 
         {/* CONTENT */}
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7 sm:py-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-2 sm:px-7 sm:py-3">
 
           {/* ERROR */}
 
@@ -651,7 +669,6 @@ export default function ForgotPasswordModal({
                 size={17}
                 className="mt-0.5 shrink-0 rotate-180"
               />
-
               <span>{error}</span>
             </div>
           )}
@@ -663,79 +680,193 @@ export default function ForgotPasswordModal({
               role="status"
               className="mb-4 flex items-start gap-2.5 rounded-xl border border-emerald-100 bg-emerald-50 px-3.5 py-3 text-sm leading-5 text-emerald-800"
             >
-              <CheckCircle2
-                size={17}
-                className="mt-0.5 shrink-0"
-              />
-
+              <CheckCircle2 size={17} className="mt-0.5 shrink-0" />
               <span>{successMessage}</span>
             </div>
           )}
 
-          {/* STEP 1: IDENTIFIER */}
+          {/* STEP 1 */}
 
           {step === 1 && (
-            <form
-              onSubmit={handleSendOtp}
-              className="space-y-5"
-            >
+            <form onSubmit={handleSendOtp} className="space-y-5">
+
+              {/* DELIVERY OPTIONS */}
 
               <div>
+                <label className={labelClass}>
+                  Choose verification method
+                </label>
 
+                <div className="grid grid-cols-2 gap-3">
+
+                  {/* SMS */}
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeliveryMethodChange("sms")}
+                    aria-pressed={deliveryMethod === "sms"}
+                    className={`relative flex items-center gap-3 rounded-xl border p-3 text-left transition ${
+                      deliveryMethod === "sms"
+                        ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-500/10"
+                        : "border-slate-200 bg-white hover:border-slate-300"
+                    }`}
+                  >
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                        deliveryMethod === "sms"
+                          ? "bg-indigo-100 text-indigo-600"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      <Smartphone size={21} />
+                    </div>
+
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900">
+                        SMS
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Mobile OTP
+                      </p>
+                    </div>
+
+                    {deliveryMethod === "sms" && (
+                      <CheckCircle2
+                        size={16}
+                        className="absolute right-2 top-2 text-indigo-600"
+                      />
+                    )}
+                  </button>
+
+                  {/* EMAIL */}
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeliveryMethodChange("email")}
+                    aria-pressed={deliveryMethod === "email"}
+                    className={`relative flex items-center gap-3 rounded-xl border p-3 text-left transition ${
+                      deliveryMethod === "email"
+                        ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-500/10"
+                        : "border-slate-200 bg-white hover:border-slate-300"
+                    }`}
+                  >
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                        deliveryMethod === "email"
+                          ? "bg-indigo-100 text-indigo-600"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      <Mail size={21} />
+                    </div>
+
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900">
+                        Email
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Email OTP
+                      </p>
+                    </div>
+
+                    {deliveryMethod === "email" && (
+                      <CheckCircle2
+                        size={16}
+                        className="absolute right-2 top-2 text-indigo-600"
+                      />
+                    )}
+                  </button>
+
+                </div>
+
+                <p className="mt-2 text-xs leading-5 text-slate-500">
+                  {deliveryMethod === "sms"
+                    ? "Enter your registered mobile number to receive an SMS verification code."
+                    : "Enter your registered email address to receive an email verification code."}
+                </p>
+              </div>
+
+              {/* IDENTIFIER */}
+
+              <div>
                 <label
                   htmlFor="reset-identifier"
                   className={labelClass}
                 >
-                  {identifierLabel}
+                  {deliveryMethod === "sms"
+                    ? "Mobile number"
+                    : "Email address"}
                 </label>
 
                 <div className="relative">
-
                   <div className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400">
-                    {normalizedRole === "owner" ? (
-                      <Mail size={17} />
+                    {deliveryMethod === "sms" ? (
+                      <Smartphone size={17} />
                     ) : (
-                      <User size={17} />
+                      <Mail size={17} />
                     )}
                   </div>
 
                   <input
                     id="reset-identifier"
-                    type="text"
-                    autoComplete="username"
+                    type={deliveryMethod === "sms" ? "tel" : "email"}
+                    inputMode={
+                      deliveryMethod === "sms" ? "numeric" : "email"
+                    }
+                    autoComplete={
+                      deliveryMethod === "sms" ? "tel" : "email"
+                    }
                     value={identifier}
                     onChange={(event) => {
-                      setIdentifier(event.target.value);
+                      const value =
+                        deliveryMethod === "sms"
+                          ? event.target.value.replace(/\D/g, "").slice(0, 10)
+                          : event.target.value.slice(0, 254);
+
+                      setIdentifier(value);
                       setError("");
+                      setSuccessMessage("");
                     }}
-                    placeholder={identifierPlaceholder}
+                    placeholder={
+                      deliveryMethod === "sms"
+                        ? "Enter 10-digit mobile number"
+                        : "Enter your email address"
+                    }
+                    maxLength={deliveryMethod === "sms" ? 10 : 254}
                     className={`${inputClass} pl-10`}
                     required
-                    autoFocus
                   />
-
                 </div>
 
-                <p className="mt-2 text-xs leading-5 text-slate-500">
-                  {normalizedRole === "owner"
-                    ? "Enter your registered owner email address or mobile number."
-                    : `Enter your registered ${normalizedRole} email, mobile number, or ID.`}
-                </p>
-
+                {identifier && (
+                  <p
+                    className={`mt-1.5 text-xs ${
+                      identifierIsValid
+                        ? "text-emerald-600"
+                        : "text-slate-500"
+                    }`}
+                  >
+                    {identifierIsValid
+                      ? deliveryMethod === "sms"
+                        ? "Valid mobile number"
+                        : "Valid email address"
+                      : deliveryMethod === "sms"
+                        ? "Enter a valid 10-digit mobile number."
+                        : "Enter a valid email address."}
+                  </p>
+                )}
               </div>
+
+              {/* SEND BUTTON */}
 
               <button
                 type="submit"
-                disabled={loading || !identifier.trim()}
+                disabled={loading || !identifierIsValid}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/15 transition hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none"
               >
-
                 {loading ? (
                   <>
-                    <LoaderCircle
-                      size={17}
-                      className="animate-spin"
-                    />
+                    <LoaderCircle size={17} className="animate-spin" />
                     Sending code...
                   </>
                 ) : (
@@ -744,26 +875,19 @@ export default function ForgotPasswordModal({
                     <ArrowRight size={17} />
                   </>
                 )}
-
               </button>
-
             </form>
           )}
 
-          {/* STEP 2: OTP AND PASSWORD */}
+          {/* STEP 2 */}
 
           {step === 2 && (
-            <form
-              onSubmit={handleResetPassword}
-              className="space-y-5"
-            >
+            <form onSubmit={handleResetPassword} className="space-y-5">
 
               {/* OTP */}
 
               <div>
-
                 <div className="mb-3 flex items-center justify-between gap-3">
-
                   <label className="text-sm font-medium text-slate-700">
                     Verification code
                   </label>
@@ -778,16 +902,14 @@ export default function ForgotPasswordModal({
                     disabled={loading || resending}
                     className="text-xs font-semibold text-indigo-600 transition hover:text-indigo-800 disabled:opacity-50"
                   >
-                    Change account
+                    Change method / account
                   </button>
-
                 </div>
 
                 <div
                   className="grid grid-cols-6 gap-1.5 sm:gap-2"
                   aria-label="Six-digit verification code"
                 >
-
                   {otp.map((digit, index) => (
                     <input
                       key={index}
@@ -798,18 +920,13 @@ export default function ForgotPasswordModal({
                       inputMode="numeric"
                       pattern="[0-9]*"
                       autoComplete={
-                        index === 0
-                          ? "one-time-code"
-                          : "off"
+                        index === 0 ? "one-time-code" : "off"
                       }
                       aria-label={`Verification digit ${index + 1}`}
                       value={digit}
                       maxLength={index === 0 ? OTP_LENGTH : 1}
                       onChange={(event) =>
-                        handleOtpChange(
-                          index,
-                          event.target.value
-                        )
+                        handleOtpChange(index, event.target.value)
                       }
                       onKeyDown={(event) =>
                         handleOtpKeyDown(index, event)
@@ -818,31 +935,23 @@ export default function ForgotPasswordModal({
                       className="h-12 min-w-0 rounded-xl border border-slate-200 bg-slate-50 text-center text-lg font-bold text-slate-900 outline-none transition hover:border-slate-300 focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 sm:h-14 sm:text-xl"
                     />
                   ))}
-
                 </div>
 
                 <div className="mt-3 flex items-center justify-between gap-2">
-
                   <span className="text-xs text-slate-500">
-                    Didn’t receive the code?
+                    Didn't receive the code?
                   </span>
 
                   <button
                     type="button"
                     onClick={handleResendOtp}
                     disabled={
-                      resendCountdown > 0 ||
-                      resending ||
-                      loading
+                      resendCountdown > 0 || resending || loading
                     }
                     className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-indigo-600 transition hover:text-indigo-800 disabled:cursor-not-allowed disabled:text-slate-400"
                   >
-
                     {resending ? (
-                      <LoaderCircle
-                        size={13}
-                        className="animate-spin"
-                      />
+                      <LoaderCircle size={13} className="animate-spin" />
                     ) : (
                       <RefreshCw size={12} />
                     )}
@@ -852,11 +961,8 @@ export default function ForgotPasswordModal({
                       : resendCountdown > 0
                         ? `Resend in ${resendCountdown}s`
                         : "Resend code"}
-
                   </button>
-
                 </div>
-
               </div>
 
               <div className="border-t border-slate-100" />
@@ -864,16 +970,11 @@ export default function ForgotPasswordModal({
               {/* NEW PASSWORD */}
 
               <div>
-
-                <label
-                  htmlFor="new-password"
-                  className={labelClass}
-                >
+                <label htmlFor="new-password" className={labelClass}>
                   New password
                 </label>
 
                 <div className="relative">
-
                   <div className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400">
                     <LockKeyhole size={17} />
                   </div>
@@ -895,55 +996,34 @@ export default function ForgotPasswordModal({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      setShowPassword((value) => !value)
-                    }
-                    aria-label={
-                      showPassword
-                        ? "Hide password"
-                        : "Show password"
-                    }
+                    onClick={() => setShowPassword((value) => !value)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
                     className="absolute inset-y-0 right-3 flex items-center text-slate-400 transition hover:text-slate-700"
                   >
-                    {showPassword ? (
-                      <EyeOff size={17} />
-                    ) : (
-                      <Eye size={17} />
-                    )}
+                    {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                   </button>
-
                 </div>
 
                 <p className="mt-1.5 text-xs text-slate-500">
                   Use at least 8 characters.
                 </p>
-
               </div>
 
               {/* CONFIRM PASSWORD */}
 
               <div>
-
-                <label
-                  htmlFor="confirm-password"
-                  className={labelClass}
-                >
+                <label htmlFor="confirm-password" className={labelClass}>
                   Confirm new password
                 </label>
 
                 <div className="relative">
-
                   <div className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400">
                     <LockKeyhole size={17} />
                   </div>
 
                   <input
                     id="confirm-password"
-                    type={
-                      showConfirmPassword
-                        ? "text"
-                        : "password"
-                    }
+                    type={showConfirmPassword ? "text" : "password"}
                     autoComplete="new-password"
                     value={confirmPassword}
                     onChange={(event) => {
@@ -959,9 +1039,7 @@ export default function ForgotPasswordModal({
                   <button
                     type="button"
                     onClick={() =>
-                      setShowConfirmPassword(
-                        (value) => !value
-                      )
+                      setShowConfirmPassword((value) => !value)
                     }
                     aria-label={
                       showConfirmPassword
@@ -976,7 +1054,6 @@ export default function ForgotPasswordModal({
                       <Eye size={17} />
                     )}
                   </button>
-
                 </div>
 
                 {confirmPassword && (
@@ -992,7 +1069,6 @@ export default function ForgotPasswordModal({
                       : "Passwords do not match yet"}
                   </p>
                 )}
-
               </div>
 
               {/* RESET BUTTON */}
@@ -1007,13 +1083,9 @@ export default function ForgotPasswordModal({
                 }
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/15 transition hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none"
               >
-
                 {loading ? (
                   <>
-                    <LoaderCircle
-                      size={17}
-                      className="animate-spin"
-                    />
+                    <LoaderCircle size={17} className="animate-spin" />
                     Updating password...
                   </>
                 ) : (
@@ -1022,7 +1094,6 @@ export default function ForgotPasswordModal({
                     Reset password
                   </>
                 )}
-
               </button>
 
               <button
@@ -1038,21 +1109,19 @@ export default function ForgotPasswordModal({
                 <ArrowLeft size={15} />
                 Back
               </button>
-
             </form>
           )}
 
-          {/* STEP 3: SUCCESS */}
+          {/* STEP 3 */}
 
           {step === 3 && resetComplete && (
             <div className="py-3 text-center">
-
               <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 ring-8 ring-emerald-50/60">
                 <Check size={30} strokeWidth={2.5} />
               </div>
 
               <h3 className="text-lg font-bold text-slate-900">
-                You’re all set!
+                You're all set!
               </h3>
 
               <p className="mx-auto mt-2 max-w-[290px] text-sm leading-6 text-slate-500">
@@ -1067,22 +1136,16 @@ export default function ForgotPasswordModal({
                 Continue to sign in
                 <ArrowRight size={17} />
               </button>
-
             </div>
           )}
-
         </div>
 
         {/* FOOTER */}
 
-        <div className="flex shrink-0 items-center justify-center gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3.5 text-xs text-slate-500">
-          <ShieldCheck
-            size={14}
-            className="text-emerald-600"
-          />
+        <div className="flex shrink-0 items-center justify-center gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-2 text-xs text-slate-500">
+          <ShieldCheck size={14} className="text-emerald-600" />
           Secure password recovery
         </div>
-
       </div>
     </div>
   );

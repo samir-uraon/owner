@@ -413,7 +413,7 @@ export default function OwnerDashboard() {
                 aria-label="Open account menu"
               >
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 p-[1px]">
-                  <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-indigo-600">
+                  <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-gray-200 text-xs font-bold text-indigo-600">
                     {session?.user?.image ? (
                       <img
                         src={session.user.image}

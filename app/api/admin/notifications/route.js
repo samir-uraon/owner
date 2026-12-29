@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 import webpush from "web-push";
@@ -6,7 +5,7 @@ import webpush from "web-push";
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
 
-
+ 
 
 const DB_NAME = "rahul";
 const HISTORY_COLLECTION = "notifications";
@@ -43,26 +42,16 @@ const ACCOUNT_TYPES = {
 // VAPID CONFIGURATION
 // ==========================================
 
-const publicKey =
-  process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
-
-const privateKey =
-  process.env.VAPID_PRIVATE_KEY?.trim();
-
+const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
 const subject =
-  process.env.VAPID_SUBJECT?.trim() ||
-  "mailto:admin@zeriy.com";
+  process.env.VAPID_SUBJECT?.trim() || "mailto:admin@zeriy.com";
 
 let vapidConfigured = false;
 
 if (publicKey && privateKey) {
   try {
-    webpush.setVapidDetails(
-      subject,
-      publicKey,
-      privateKey
-    );
-
+    webpush.setVapidDetails(subject, publicKey, privateKey);
     vapidConfigured = true;
   } catch (error) {
     console.error("VAPID configuration error:", error.message);
@@ -80,9 +69,7 @@ function json(data, status = 200) {
 function isValidExpoToken(token) {
   return (
     typeof token === "string" &&
-    /^(ExpoPushToken|ExponentPushToken)\[[^\]]+\]$/.test(
-      token
-    )
+    /^(ExpoPushToken|ExponentPushToken)\[[^\]]+\]$/.test(token)
   );
 }
 
@@ -132,14 +119,8 @@ function getAccountRole(collectionName, account) {
     .toLowerCase();
 }
 
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function isMatchingRole(collectionName, account, expectedRole) {
-  return (
-    getAccountRole(collectionName, account) === expectedRole
-  );
+  return getAccountRole(collectionName, account) === expectedRole;
 }
 
 // ==========================================
@@ -155,13 +136,9 @@ function getTimestamp(value) {
 }
 
 function getLatestPushMethod(recipient) {
-  const webEnabled =
-    recipient.webPushEnabled === true;
+  const webEnabled = recipient.webPushEnabled === true;
+  const expoEnabled = recipient.expoPushEnabled === true;
 
-  const expoEnabled =
-    recipient.expoPushEnabled === true;
-
-  // Only one method enabled.
   if (webEnabled && !expoEnabled) {
     return "web";
   }
@@ -170,25 +147,17 @@ function getLatestPushMethod(recipient) {
     return "expo";
   }
 
-  // Neither enabled.
   if (!webEnabled && !expoEnabled) {
     return null;
   }
 
-  const webUpdatedAt = getTimestamp(
-    recipient.webPushUpdatedAt
-  );
+  const webUpdatedAt = getTimestamp(recipient.webPushUpdatedAt);
+  const expoUpdatedAt = getTimestamp(recipient.expoPushUpdatedAt);
 
-  const expoUpdatedAt = getTimestamp(
-    recipient.expoPushUpdatedAt
-  );
-
-  // Expo is newer.
   if (expoUpdatedAt > webUpdatedAt) {
     return "expo";
   }
 
-  // Web is newer or timestamps are equal.
   return "web";
 }
 
@@ -207,9 +176,7 @@ function getPushDebugInfo(recipient) {
     expoPushEnabled: recipient.expoPushEnabled === true,
     webUpdatedAt: recipient.webPushUpdatedAt || null,
     expoUpdatedAt: recipient.expoPushUpdatedAt || null,
-    hasWebSubscription: isValidSubscription(
-      recipient.webPushSubscription
-    ),
+    hasWebSubscription: isValidSubscription(recipient.webPushSubscription),
     expoTokenCount: entries.filter((item) =>
       isValidExpoToken(getExpoToken(item))
     ).length,
@@ -229,38 +196,27 @@ async function authenticateAdmin() {
 }
 
 // ==========================================
-// FIND ONE PARTICULAR ACCOUNT
+// FIND ONE PARTICULAR ACCOUNT BY MONGO ID
 // ==========================================
 
-async function findIndividualAccount(db, email, accountType) {
+async function findIndividualAccount(db, accountId, accountType) {
   const accountConfig = ACCOUNT_TYPES[accountType];
 
-  if (!accountConfig) {
+  if (!accountConfig || !ObjectId.isValid(accountId)) {
     return null;
   }
 
-  const collection = db.collection(
-    accountConfig.collection
-  );
+  const collection = db.collection(accountConfig.collection);
 
   const account = await collection.findOne({
-    email: {
-      $regex: `^${escapeRegex(email)}$`,
-      $options: "i",
-    },
+    _id: new ObjectId(accountId),
   });
 
   if (!account) {
     return null;
   }
 
-  if (
-    !isMatchingRole(
-      accountConfig.collection,
-      account,
-      accountConfig.role
-    )
-  ) {
+  if (!isMatchingRole(accountConfig.collection, account, accountConfig.role)) {
     return null;
   }
 
@@ -275,27 +231,19 @@ async function findIndividualAccount(db, email, accountType) {
 // WEB PUSH
 // ==========================================
 
-async function sendWebPush(
-  collection,
-  recipient,
-  notification
-) {
+async function sendWebPush(collection, recipient, notification) {
   if (recipient.webPushEnabled !== true) {
     return { status: "skipped" };
   }
 
-  const subscription =
-    recipient.webPushSubscription;
+  const subscription = recipient.webPushSubscription;
 
   if (!isValidSubscription(subscription)) {
     return { status: "missing" };
   }
 
   if (!vapidConfigured) {
-    console.error(
-      "Web Push failed: VAPID configuration is missing."
-    );
-
+    console.error("Web Push failed: VAPID configuration is missing.");
     return { status: "failed" };
   }
 
@@ -323,15 +271,11 @@ async function sendWebPush(
       message: error.message,
     });
 
-    if (
-      error.statusCode === 404 ||
-      error.statusCode === 410
-    ) {
+    if (error.statusCode === 404 || error.statusCode === 410) {
       await collection.updateOne(
         {
           _id: recipient._id,
-          "webPushSubscription.endpoint":
-            subscription.endpoint,
+          "webPushSubscription.endpoint": subscription.endpoint,
         },
         {
           $unset: {
@@ -355,11 +299,7 @@ async function sendWebPush(
 // REMOVE EXPIRED EXPO TOKENS
 // ==========================================
 
-async function removeExpiredExpoTokens(
-  collection,
-  recipient,
-  invalidTokens
-) {
+async function removeExpiredExpoTokens(collection, recipient, invalidTokens) {
   if (!invalidTokens.length) return;
 
   const uniqueTokens = [...new Set(invalidTokens)];
@@ -369,13 +309,7 @@ async function removeExpiredExpoTokens(
     {
       $pull: {
         expoPushTokens: {
-          $or: [
-            { $in: uniqueTokens },
-            { token: { $in: uniqueTokens } },
-            { pushToken: { $in: uniqueTokens } },
-            { expoPushToken: { $in: uniqueTokens } },
-            { value: { $in: uniqueTokens } },
-          ],
+          token: { $in: uniqueTokens },
         },
       },
     }
@@ -391,11 +325,7 @@ async function removeExpiredExpoTokens(
 // EXPO PUSH
 // ==========================================
 
-async function sendExpoPush(
-  collection,
-  recipient,
-  notification
-) {
+async function sendExpoPush(collection, recipient, notification) {
   if (recipient.expoPushEnabled !== true) {
     return {
       sent: 0,
@@ -409,11 +339,7 @@ async function sendExpoPush(
     : [];
 
   const tokens = [
-    ...new Set(
-      entries
-        .map(getExpoToken)
-        .filter(isValidExpoToken)
-    ),
+    ...new Set(entries.map(getExpoToken).filter(isValidExpoToken)),
   ];
 
   if (!tokens.length) {
@@ -465,8 +391,6 @@ async function sendExpoPush(
         result = null;
       }
 
-      
-
       if (!response.ok || !Array.isArray(result?.data)) {
         console.error("Expo Push HTTP error:", {
           status: response.status,
@@ -486,15 +410,10 @@ async function sendExpoPush(
 
         if (ticket?.status === "ok") {
           sent++;
-
-          
-
           continue;
         }
 
-        if (
-          ticket?.details?.error === "DeviceNotRegistered"
-        ) {
+        if (ticket?.details?.error === "DeviceNotRegistered") {
           expired++;
           invalidTokens.push(batch[index]);
 
@@ -515,11 +434,7 @@ async function sendExpoPush(
       }
 
       if (invalidTokens.length) {
-        await removeExpiredExpoTokens(
-          collection,
-          recipient,
-          invalidTokens
-        );
+        await removeExpiredExpoTokens(collection, recipient, invalidTokens);
       }
     } catch (error) {
       console.error("Expo Push request error:", {
@@ -543,11 +458,7 @@ async function sendExpoPush(
 // USE ONLY THE LATEST PUSH METHOD
 // ==========================================
 
-async function sendToAccount(
-  collection,
-  recipient,
-  notification
-) {
+async function sendToAccount(collection, recipient, notification) {
   const selectedMethod = getLatestPushMethod(recipient);
 
   console.log("Admin notification transport selection:", {
@@ -565,10 +476,6 @@ async function sendToAccount(
     };
   }
 
-  // ======================================
-  // WEB PUSH SELECTED
-  // ======================================
-
   if (selectedMethod === "web") {
     if (!isValidSubscription(recipient.webPushSubscription)) {
       return {
@@ -580,28 +487,17 @@ async function sendToAccount(
       };
     }
 
-    const result = await sendWebPush(
-      collection,
-      recipient,
-      notification
-    );
+    const result = await sendWebPush(collection, recipient, notification);
 
     return {
       sent: result.status === "sent" ? 1 : 0,
       failed: result.status === "failed" ? 1 : 0,
       expired: result.status === "expired" ? 1 : 0,
       withoutSubscription:
-        result.status === "missing" ||
-        result.status === "skipped"
-          ? 1
-          : 0,
+        result.status === "missing" || result.status === "skipped" ? 1 : 0,
       selectedMethod,
     };
   }
-
-  // ======================================
-  // EXPO PUSH SELECTED
-  // ======================================
 
   if (selectedMethod === "expo") {
     const entries = Array.isArray(recipient.expoPushTokens)
@@ -622,11 +518,7 @@ async function sendToAccount(
       };
     }
 
-    const result = await sendExpoPush(
-      collection,
-      recipient,
-      notification
-    );
+    const result = await sendExpoPush(collection, recipient, notification);
 
     return {
       ...result,
@@ -666,20 +558,15 @@ export async function GET(request) {
 
     const page = Math.max(
       1,
-      Number.parseInt(
-        searchParams.get("page") || "1",
-        10
-      ) || 1
+      Number.parseInt(searchParams.get("page") || "1", 10) || 1
     );
 
     const limit = Math.min(
       50,
       Math.max(
         1,
-        Number.parseInt(
-          searchParams.get("limit") || String(PAGE_SIZE),
-          10
-        ) || PAGE_SIZE
+        Number.parseInt(searchParams.get("limit") || String(PAGE_SIZE), 10) ||
+          PAGE_SIZE
       )
     );
 
@@ -708,17 +595,11 @@ export async function GET(request) {
         page,
         limit,
         total,
-        totalPages: Math.max(
-          1,
-          Math.ceil(total / limit)
-        ),
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     });
   } catch (error) {
-    console.error(
-      "Admin notification history error:",
-      error
-    );
+    console.error("Admin notification history error:", error);
 
     return json(
       {
@@ -751,14 +632,10 @@ export async function POST(request) {
     const requestBody = await request.json();
 
     const title =
-      typeof requestBody.title === "string"
-        ? requestBody.title.trim()
-        : "";
+      typeof requestBody.title === "string" ? requestBody.title.trim() : "";
 
     const message =
-      typeof requestBody.body === "string"
-        ? requestBody.body.trim()
-        : "";
+      typeof requestBody.body === "string" ? requestBody.body.trim() : "";
 
     const target =
       typeof requestBody.target === "string"
@@ -770,17 +647,12 @@ export async function POST(request) {
         ? requestBody.accountType.trim().toLowerCase()
         : "";
 
-    const email =
-      typeof requestBody.email === "string"
-        ? requestBody.email.trim().toLowerCase()
+    const accountId =
+      typeof requestBody.accountId === "string"
+        ? requestBody.accountId.trim()
         : "";
 
-    if (
-      !title ||
-      title.length > 80 ||
-      !message ||
-      message.length > 240
-    ) {
+    if (!title || title.length > 80 || !message || message.length > 240) {
       return json(
         {
           success: false,
@@ -792,10 +664,7 @@ export async function POST(request) {
 
     const isIndividual = target === "individual";
 
-    if (
-      !isIndividual &&
-      !Object.hasOwn(AUDIENCES, target)
-    ) {
+    if (!isIndividual && !Object.hasOwn(AUDIENCES, target)) {
       return json(
         {
           success: false,
@@ -805,10 +674,7 @@ export async function POST(request) {
       );
     }
 
-    if (
-      isIndividual &&
-      !Object.hasOwn(ACCOUNT_TYPES, accountType)
-    ) {
+    if (isIndividual && !Object.hasOwn(ACCOUNT_TYPES, accountType)) {
       return json(
         {
           success: false,
@@ -818,14 +684,11 @@ export async function POST(request) {
       );
     }
 
-    if (
-      isIndividual &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-    ) {
+    if (isIndividual && !ObjectId.isValid(accountId)) {
       return json(
         {
           success: false,
-          message: "Please enter a valid registered email address.",
+          message: "Please enter a valid 24-character MongoDB ID.",
         },
         400
       );
@@ -854,33 +717,26 @@ export async function POST(request) {
     };
 
     // ======================================
-    // INDIVIDUAL ACCOUNT
+    // INDIVIDUAL ACCOUNT (BY MONGO ID)
     // ======================================
 
     if (isIndividual) {
-      const matched = await findIndividualAccount(
-        db,
-        email,
-        accountType
-      );
+      const matched = await findIndividualAccount(db, accountId, accountType);
 
       if (!matched) {
         const selectedLabel =
-          accountType.charAt(0).toUpperCase() +
-          accountType.slice(1);
+          accountType.charAt(0).toUpperCase() + accountType.slice(1);
 
         return json(
           {
             success: false,
-            message: `No ${selectedLabel} account found with this email address.`,
+            message: `No ${selectedLabel} account found with this ID.`,
           },
           404
         );
       }
 
-      const collection = db.collection(
-        matched.collectionName
-      );
+      const collection = db.collection(matched.collectionName);
 
       result.totalAccounts = 1;
 
@@ -893,8 +749,7 @@ export async function POST(request) {
       result.sent += delivery.sent;
       result.failed += delivery.failed;
       result.expired += delivery.expired;
-      result.withoutSubscription +=
-        delivery.withoutSubscription;
+      result.withoutSubscription += delivery.withoutSubscription;
 
       if (delivery.selectedMethod === "web") {
         transportResults.web++;
@@ -918,18 +773,14 @@ export async function POST(request) {
 
       for (const group of selectedGroups) {
         const collection = db.collection(group.collection);
-        const cursor = collection.find({});
+        const filter =
+          group.collection === "team" ? { role: group.role } : {};
+        const cursor = collection.find(filter);
 
         let collectionAccounts = 0;
 
         for await (const recipient of cursor) {
-          if (
-            !isMatchingRole(
-              group.collection,
-              recipient,
-              group.role
-            )
-          ) {
+          if (!isMatchingRole(group.collection, recipient, group.role)) {
             continue;
           }
 
@@ -945,8 +796,7 @@ export async function POST(request) {
           result.sent += delivery.sent;
           result.failed += delivery.failed;
           result.expired += delivery.expired;
-          result.withoutSubscription +=
-            delivery.withoutSubscription;
+          result.withoutSubscription += delivery.withoutSubscription;
 
           if (delivery.selectedMethod === "web") {
             transportResults.web++;
@@ -976,7 +826,7 @@ export async function POST(request) {
       body: message,
       target,
       accountType: isIndividual ? accountType : null,
-      recipientEmail: isIndividual ? email : null,
+      recipientId: isIndividual ? accountId : null,
 
       sent: result.sent,
       failed: result.failed,
@@ -988,20 +838,13 @@ export async function POST(request) {
       audienceResults,
 
       sentBy: String(
-        session.user?.id ||
-          session.user?._id ||
-          session.id ||
-          "admin"
+        session.user?.id || session.user?._id || session.id || "admin"
       ),
 
       createdAt: new Date(),
     };
 
     await history.insertOne(historyRecord);
-
-    // ======================================
-    // FINAL RESPONSE
-    // ======================================
 
     return json({
       success: true,
@@ -1021,9 +864,7 @@ export async function POST(request) {
         success: false,
         message: "Unable to send notifications",
         error:
-          process.env.NODE_ENV === "development"
-            ? error.message
-            : undefined,
+          process.env.NODE_ENV === "development" ? error.message : undefined,
       },
       500
     );

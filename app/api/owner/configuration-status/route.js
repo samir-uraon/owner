@@ -6,9 +6,9 @@ import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import clientPromise from "@/lib/mongodb";
 
 export async function GET() {
-  try {
-    const session = await getServerSession(authOptions);
+  const session = await getServerSession(authOptions);
 
+  try {
     if (
       !session?.user ||
       String(session.user.role || "").toLowerCase() !== "owner"
@@ -24,9 +24,10 @@ export async function GET() {
 
     const ownerId = session.user.id;
 
-    const query = ownerId && ObjectId.isValid(ownerId)
-      ? { _id: new ObjectId(ownerId) }
-      : { email: session.user.email };
+    const query =
+      ownerId && ObjectId.isValid(ownerId)
+        ? { _id: new ObjectId(ownerId) }
+        : { email: session.user.email };
 
     const owner = await db.collection("owners").findOne(
       query,

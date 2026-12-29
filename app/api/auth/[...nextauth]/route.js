@@ -324,34 +324,34 @@ export const authOptions = {
               .digest("hex");
 
             const ticketResult = await db
-              .collection("otpLoginTokens")
-              .findOneAndUpdate(
-                {
-                  tokenHash,
-                  role: "owner",
-                  expiresAt: { $gt: now },
-                  consumedAt: null,
-                },
-                {
-                  $set: {
-                    consumedAt: now,
-                  },
-                },
-                {
-                  returnDocument: "after",
-                }
-              );
+  .collection("otpLoginTokens")
+  .findOneAndUpdate(
+    {
+      tokenHash,
+      role: "owner",
+      expiresAt: { $gt: now },
+      consumedAt: null,
+    },
+    {
+      $set: {
+        consumedAt: now,
+      },
+    },
+    {
+      returnDocument: "after",
+    }
+  );
 
-            const ticket = ticketResult?.value ?? ticketResult;
+const ticket = ticketResult?.value ?? ticketResult;
 
-            if (!ticket?.email) return null;
+if (!ticket?.email) return null;
 
-            const owner = await db.collection("owners").findOne({
-              email: normalizeEmail(ticket.email),
-              isVerified: true,
-            });
+const owner = await db.collection("owners").findOne({
+  email: normalizeEmail(ticket.email),
+  isVerified: true,
+});
 
-            return toOwnerUser(owner);
+return toOwnerUser(owner);
           }
 
           const identifier = String(

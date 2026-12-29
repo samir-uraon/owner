@@ -6,9 +6,7 @@ import { createHash } from "crypto";
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+ 
 
 const DATABASE_NAME = "rahul";
 const REFUND_COLLECTION = "refunds";

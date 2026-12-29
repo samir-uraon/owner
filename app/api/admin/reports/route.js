@@ -1,9 +1,6 @@
-
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
 import { getAdminSession } from "@/lib/admin-auth";
-
- 
 
 const BUSINESS_COLLECTIONS = [
   "clinics",
@@ -118,9 +115,9 @@ function getLastSixMonths() {
 }
 
 export async function GET() {
-  try {
-    const admin = await getAdminSession();
+  const admin = await getAdminSession();
 
+  try {
     if (!admin) {
       return NextResponse.json(
         { success: false, message: "Unauthorized" },

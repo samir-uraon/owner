@@ -3,9 +3,6 @@ import { getToken } from "next-auth/jwt";
 import crypto from "crypto";
 import clientPromise from "@/lib/mongodb";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-
 // Two slashes: must match Linking.createURL("auth/callback") and the Android intent filter
 const APP_CALLBACK = "zeriy-owner://auth/callback";
 
@@ -17,11 +14,10 @@ const SESSION_COOKIE_NAMES = [
 ];
 
 export async function GET(req) {
+  const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
+  const token = await getToken({ req, secret });
+
   try {
-    const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
-
-    const token = await getToken({ req, secret });
-
     if (!token) {
       return NextResponse.json(
         { error: "Not authenticated. Please sign in again." },
@@ -63,13 +59,12 @@ export async function GET(req) {
       cookieName,
       user: {
         id: String(userId),
-       
-  name: token.name || "",
-  email: token.email || "",
-  role: token.role || "",
-  phone: token.phone || "",
-  isConfigured: token.isConfigured ?? false,
-  webPushEnabled: token.webPushEnabled === true,
+        name: token.name || "",
+        email: token.email || "",
+        role: token.role || "",
+        phone: token.phone || "",
+        isConfigured: token.isConfigured ?? false,
+        webPushEnabled: token.webPushEnabled === true,
       },
       expiresAt,
       createdAt: new Date(),
