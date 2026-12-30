@@ -11,25 +11,44 @@ export default function MobileLogin() {
 
   const started = useRef(false);
 
-  const handleGoogleLogin = async () => {
-    if (loading) return;
+const handleGoogleLogin = async () => {
+  if (loading) return;
 
-    setLoading(true);
-    setError("");
+  setLoading(true);
+  setError("");
 
-    try {
-      await signIn("google", {
-        callbackUrl:
-          "https://zeriy-owner.vercel.app/api/mobile-auth/complete",
-        redirect: true,
-      });
-    } catch (err) {
-      console.error("Mobile Google login error:", err);
-      setError("Google login failed. Please try again.");
-      setLoading(false);
-      started.current = false;
-    }
-  };
+  try {
+    // Read the role passed by the React Native app
+    const params = new URLSearchParams(window.location.search);
+    const requestedRole = params.get("role")?.toLowerCase();
+
+    const role = ["owner", "doctor", "staff"].includes(requestedRole)
+      ? requestedRole
+      : "owner";
+
+    // Save role for the NextAuth callbacks
+    document.cookie = [
+      `zeriy_login_role=${role}`,
+      "Path=/",
+      "Max-Age=600",
+      "SameSite=Lax",
+      "Secure",
+    ].join("; ");
+
+    // Use the same domain that served this mobile-login page
+    const callbackUrl = `${window.location.origin}/api/mobile-auth/complete`;
+
+    await signIn("google", {
+      callbackUrl,
+      redirect: true,
+    });
+  } catch (err) {
+    console.error("Mobile Google login error:", err);
+    setError("Google login failed. Please try again.");
+    setLoading(false);
+    started.current = false;
+  }
+};
 
   // Automatically start Google login when the app opens this page
   useEffect(() => {
