@@ -1,4 +1,3 @@
-
 "use client";
 
 import React, { Suspense, useEffect, useState } from "react";
@@ -25,10 +24,6 @@ import {
 import { toast } from "react-hot-toast";
 import GoogleAuthButton from "./GoogleAuthButton";
 import Image from "next/image";
-
-// ==========================================
-// AUTH CONTENT
-// ==========================================
 
 function AuthContent({
   mode = "login",
@@ -58,11 +53,9 @@ function AuthContent({
   const [phone, setPhone] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
-  // Registration steps
   const [showOtpSelection, setShowOtpSelection] = useState(false);
   const [agreedToPolicies, setAgreedToPolicies] = useState(false);
 
-  // OTP delivery method
   const [deliveryMethod, setDeliveryMethod] = useState("email");
 
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] =
@@ -71,20 +64,12 @@ function AuthContent({
   const isStaff = !isRegister && activeTab === "staff";
   const isDoctor = !isRegister && activeTab === "doctor";
 
-  // ==========================================
-  // DASHBOARD ROUTING
-  // ==========================================
-
   const getDashboard = (role) => {
     if (role === "staff") return "/staff/dashboard";
     if (role === "doctor") return "/doctor/dashboard";
 
     return "/owner/dashboard";
   };
-
-  // ==========================================
-  // GOOGLE LOGIN ERROR HANDLING
-  // ==========================================
 
   useEffect(() => {
     if (isRegister) return;
@@ -117,10 +102,6 @@ function AuthContent({
     router.replace("/signin", { scroll: false });
   }, [searchParams, isRegister, router]);
 
-  // ==========================================
-  // BACK BUTTON
-  // ==========================================
-
   const handleBack = () => {
     if (isRegister && showOtpSelection) {
       setShowOtpSelection(false);
@@ -136,10 +117,6 @@ function AuthContent({
       router.push("/");
     }
   };
-
-  // ==========================================
-  // GOOGLE SIGN IN
-  // ==========================================
 
   const handleGoogleSignIn = async () => {
     if (loading || isRegister) return;
@@ -159,8 +136,10 @@ function AuthContent({
           : []),
       ].join("; ");
 
+      const callbackUrl = `${getDashboard(role)}?role=${encodeURIComponent(role)}`;
+
       await signIn("google", {
-        callbackUrl: getDashboard(role),
+        callbackUrl,
         redirect: true,
       });
     } catch (error) {
@@ -173,10 +152,6 @@ function AuthContent({
       setLoading(false);
     }
   };
-
-  // ==========================================
-  // MANUAL LOGIN
-  // ==========================================
 
   const handleManualLogin = async (event) => {
     event.preventDefault();
@@ -243,11 +218,6 @@ function AuthContent({
       setLoading(false);
     }
   };
-
-  // ==========================================
-  // REGISTRATION STEP 1
-  // VALIDATE DETAILS AND CHECK AVAILABILITY
-  // ==========================================
 
   const handleRegister = async (event) => {
     event.preventDefault();
@@ -364,11 +334,6 @@ function AuthContent({
     }
   };
 
-  // ==========================================
-  // REGISTRATION STEP 2
-  // SEND OTP USING SELECTED METHOD
-  // ==========================================
-
   const handleSendOtp = async () => {
     if (loading) return;
 
@@ -429,8 +394,6 @@ function AuthContent({
           mobile: normalizedPhone,
           password,
           confirmPassword,
-
-          // The API must send OTP ONLY through this method.
           deliveryMethod,
         }),
       });
@@ -445,7 +408,6 @@ function AuthContent({
         );
       }
 
-      // Save registration details for VerifyOtpPage.
       sessionStorage.setItem(
         "zeriy_registration",
         JSON.stringify({
@@ -489,23 +451,12 @@ function AuthContent({
     }
   };
 
-  // ==========================================
-  // INPUT STYLES
-  // ==========================================
-
   const inputClass =
     "w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-10 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10";
-
-  // ==========================================
-  // UI
-  // ==========================================
 
   return (
     <div className="mx-auto my-5 w-full max-w-md px-4 sm:my-10 sm:px-0">
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-200/50 sm:rounded-3xl sm:p-8">
-
-        {/* BACK BUTTON */}
-
         <button
           type="button"
           onClick={handleBack}
@@ -514,8 +465,6 @@ function AuthContent({
         >
           <ArrowLeft size={20} />
         </button>
-
-        {/* HEADER */}
 
         <div className="mb-7 text-center">
           <div className="mx-auto mb-4 flex h-[60px] w-[60px] items-center justify-center overflow-hidden rounded-2xl bg-indigo-600 shadow-lg shadow-indigo-600/20">
@@ -546,8 +495,6 @@ function AuthContent({
           </p>
         </div>
 
-        {/* LOGIN ROLE TABS */}
-
         {!isRegister && (
           <div className="mb-6 grid grid-cols-3 gap-2 rounded-xl bg-gray-100 p-1">
             {[
@@ -577,8 +524,6 @@ function AuthContent({
           </div>
         )}
 
-        {/* GOOGLE LOGIN */}
-
         {!isRegister && (
           <>
             <GoogleAuthButton
@@ -605,8 +550,6 @@ function AuthContent({
             </div>
           </>
         )}
-
-        {/* LOGIN FORM */}
 
         {!isRegister && (
           <form
@@ -719,15 +662,11 @@ function AuthContent({
           </form>
         )}
 
-        {/* REGISTRATION STEP 1 */}
-
         {isRegister && !showOtpSelection && (
           <form
             onSubmit={handleRegister}
             className="space-y-4"
           >
-            {/* FULL NAME */}
-
             <div>
               <label className="mb-2 block text-sm font-semibold text-gray-700">
                 Full Name
@@ -751,8 +690,6 @@ function AuthContent({
               </div>
             </div>
 
-            {/* EMAIL */}
-
             <div>
               <label className="mb-2 block text-sm font-semibold text-gray-700">
                 Email Address
@@ -775,8 +712,6 @@ function AuthContent({
                 />
               </div>
             </div>
-
-            {/* MOBILE NUMBER */}
 
             <div>
               <label className="mb-2 block text-sm font-semibold text-gray-700">
@@ -808,8 +743,6 @@ function AuthContent({
                 />
               </div>
             </div>
-
-            {/* PASSWORD */}
 
             <div>
               <label className="mb-2 block text-sm font-semibold text-gray-700">
@@ -848,8 +781,6 @@ function AuthContent({
                 </button>
               </div>
             </div>
-
-            {/* CONFIRM PASSWORD */}
 
             <div>
               <label className="mb-2 block text-sm font-semibold text-gray-700">
@@ -895,8 +826,6 @@ function AuthContent({
               </div>
             </div>
 
-            {/* POLICY AGREEMENT */}
-
             <div className="mt-6">
               <label className="flex cursor-pointer items-start gap-2">
                 <input
@@ -931,8 +860,6 @@ function AuthContent({
               </label>
             </div>
 
-            {/* CONTINUE BUTTON */}
-
             <button
               type="submit"
               disabled={loading}
@@ -956,13 +883,8 @@ function AuthContent({
           </form>
         )}
 
-        {/* REGISTRATION STEP 2 - OTP SELECTION */}
-
         {isRegister && showOtpSelection && (
           <div className="space-y-5">
-
-            {/* SUCCESS INDICATOR */}
-
             <div className="flex flex-col items-center rounded-2xl bg-indigo-50 p-5 text-center">
               <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-white text-indigo-600 shadow-sm">
                 <ShieldCheck size={30} />
@@ -976,8 +898,6 @@ function AuthContent({
                 Select your preferred OTP verification method.
               </p>
             </div>
-
-            {/* EMAIL INFORMATION */}
 
             <div className="rounded-xl border border-gray-200 p-3">
               <div className="flex items-center gap-3">
@@ -998,8 +918,6 @@ function AuthContent({
               </div>
             </div>
 
-            {/* MOBILE INFORMATION */}
-
             <div className="rounded-xl border border-gray-200 p-3">
               <div className="flex items-center gap-3">
                 <Phone
@@ -1019,17 +937,12 @@ function AuthContent({
               </div>
             </div>
 
-            {/* OTP METHOD */}
-
             <div>
               <label className="mb-3 block text-sm font-semibold text-gray-700">
                 Where should we send your OTP?
               </label>
 
               <div className="grid grid-cols-2 gap-3">
-
-                {/* SMS OPTION */}
-
                 <button
                   type="button"
                   onClick={() => setDeliveryMethod("sms")}
@@ -1057,8 +970,6 @@ function AuthContent({
                     Mobile number
                   </span>
                 </button>
-
-                {/* EMAIL OPTION */}
 
                 <button
                   type="button"
@@ -1089,16 +1000,12 @@ function AuthContent({
                 </button>
               </div>
 
-              {/* SELECTED METHOD MESSAGE */}
-
-              <p className="mt-3 rounded-lg  p-2  text-xs leading-relaxed text-gray-500">
+              <p className="mt-3 rounded-lg p-2 text-xs leading-relaxed text-gray-500">
                 {deliveryMethod === "sms"
                   ? `Your verification code will be sent only by SMS to +91 ${phone}.`
                   : `Your verification code will be sent only by email to ${email}.`}
               </p>
             </div>
-
-            {/* SEND OTP BUTTON */}
 
             <button
               type="button"
@@ -1122,8 +1029,6 @@ function AuthContent({
               )}
             </button>
 
-            {/* BACK BUTTON */}
-
             <button
               type="button"
               disabled={loading}
@@ -1137,8 +1042,6 @@ function AuthContent({
             </button>
           </div>
         )}
-
-        {/* FOOTER */}
 
         {!showOtpSelection && (
           <div className="mt-6 border-t border-gray-100 pt-5 text-center">
@@ -1169,8 +1072,6 @@ function AuthContent({
         )}
       </div>
 
-      {/* FORGOT PASSWORD MODAL */}
-
       {isForgotPasswordOpen && (
         <ForgotPasswordModal
           isOpen={isForgotPasswordOpen}
@@ -1184,10 +1085,6 @@ function AuthContent({
     </div>
   );
 }
-
-// ==========================================
-// AUTH CONTAINER - SUSPENSE WRAPPER
-// ==========================================
 
 export default function AuthContainer(props) {
   return (

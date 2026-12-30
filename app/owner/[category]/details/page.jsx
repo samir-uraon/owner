@@ -23,6 +23,7 @@ import {
   Plus,
   BriefcaseBusiness,
   Pencil,
+  FileText,
 } from "lucide-react";
 import MapPicker from "@/components/MapPicker";
 
@@ -89,6 +90,10 @@ function isValidPosition(latitude, longitude) {
   );
 }
 
+function formatFileSize(bytes) {
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function BusinessDetailsForm() {
   const params = useParams();
   const router = useRouter();
@@ -104,7 +109,6 @@ function BusinessDetailsForm() {
   const role = String(session?.user?.role || "").toLowerCase();
 
   const [showMapPicker, setShowMapPicker] = useState(false);
-  const [shopIdentityProof, setShopIdentityProof] = useState(null);
 
   const [form, setForm] = useState({
     businessName: "",
@@ -117,14 +121,17 @@ function BusinessDetailsForm() {
   });
 
   const [error, setError] = useState("");
-  const [imageError, setImageError] = useState("");
-  const [proofError, setProofError] = useState("");
   const [saving, setSaving] = useState(false);
-
   const [locationSelected, setLocationSelected] = useState(false);
 
+  // Two separate upload states: business image & identity proof
   const [businessImage, setBusinessImage] = useState(null);
   const [businessImagePreview, setBusinessImagePreview] = useState("");
+  const [imageError, setImageError] = useState("");
+
+  const [shopIdentityProof, setShopIdentityProof] = useState(null);
+  const [proofPreview, setProofPreview] = useState("");
+  const [proofError, setProofError] = useState("");
 
   const isAuthorized =
     status === "authenticated" &&
@@ -214,43 +221,56 @@ function BusinessDetailsForm() {
       (ALLOWED_IMAGE_TYPES.includes(businessImage.type) &&
         businessImage.size <= MAX_IMAGE_SIZE));
 
-  // Business image upload
-  const handleImageChange = useCallback((event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      setImageError("Please select a JPG, PNG, or WebP image.");
-      event.target.value = "";
-      return;
-    }
-
-    if (file.size > MAX_IMAGE_SIZE) {
-      setImageError(
-        `Image is ${(file.size / (1024 * 1024)).toFixed(2)} MB. Maximum allowed size is 5 MB.`
-      );
-      event.target.value = "";
-      return;
-    }
-
+  // Reusable file reader for image preview
+  const readImagePreview = useCallback((file, onSuccess, onFail) => {
     const reader = new FileReader();
 
     reader.onload = () => {
       if (typeof reader.result === "string") {
-        setBusinessImage(file);
-        setBusinessImagePreview(reader.result);
-        setImageError("");
-        setError("");
+        onSuccess(reader.result);
+      } else {
+        onFail();
       }
     };
 
-    reader.onerror = () => {
-      setImageError("Unable to preview this image. Please try another.");
-    };
-
+    reader.onerror = onFail;
     reader.readAsDataURL(file);
-    event.target.value = "";
   }, []);
+
+  // Business image upload (optional, image only)
+  const handleImageChange = useCallback(
+    (event) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+
+      if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+        setImageError("Please select a JPG, PNG, or WebP image.");
+        return;
+      }
+
+      if (file.size > MAX_IMAGE_SIZE) {
+        setImageError(
+          `Image is ${formatFileSize(file.size)}. Maximum allowed size is 5 MB.`
+        );
+        return;
+      }
+
+      readImagePreview(
+        file,
+        (result) => {
+          setBusinessImage(file);
+          setBusinessImagePreview(result);
+          setImageError("");
+          setError("");
+        },
+        () => {
+          setImageError("Unable to preview this image. Please try another.");
+        }
+      );
+    },
+    [readImagePreview]
+  );
 
   const removeBusinessImage = useCallback(() => {
     setBusinessImage(null);
@@ -259,29 +279,53 @@ function BusinessDetailsForm() {
     setError("");
   }, []);
 
-  // Shop identity proof upload
-  const handleProofChange = useCallback((event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    if (!ALLOWED_PROOF_TYPES.includes(file.type)) {
-      setProofError("Please upload a PDF, JPG, PNG, or WebP document.");
+  // Shop identity proof upload (required, PDF or image)
+  const handleProofChange = useCallback(
+    (event) => {
+      const file = event.target.files?.[0];
       event.target.value = "";
-      return;
-    }
+      if (!file) return;
 
-    if (file.size > MAX_PROOF_SIZE) {
-      setProofError(
-        `File is ${(file.size / (1024 * 1024)).toFixed(2)} MB. Maximum allowed size is 5 MB.`
-      );
-      event.target.value = "";
-      return;
-    }
+      if (!ALLOWED_PROOF_TYPES.includes(file.type)) {
+        setProofError("Please upload a PDF, JPG, PNG, or WebP document.");
+        return;
+      }
 
-    setShopIdentityProof(file);
+      if (file.size > MAX_PROOF_SIZE) {
+        setProofError(
+          `File is ${formatFileSize(file.size)}. Maximum allowed size is 5 MB.`
+        );
+        return;
+      }
+
+      if (file.type.startsWith("image/")) {
+        readImagePreview(
+          file,
+          (result) => {
+            setShopIdentityProof(file);
+            setProofPreview(result);
+            setProofError("");
+            setError("");
+          },
+          () => {
+            setProofError("Unable to preview this image. Please try another.");
+          }
+        );
+      } else {
+        setShopIdentityProof(file);
+        setProofPreview("");
+        setProofError("");
+        setError("");
+      }
+    },
+    [readImagePreview]
+  );
+
+  const removeShopIdentityProof = useCallback(() => {
+    setShopIdentityProof(null);
+    setProofPreview("");
     setProofError("");
     setError("");
-    event.target.value = "";
   }, []);
 
   // Handle selected map location
@@ -415,7 +459,6 @@ function BusinessDetailsForm() {
         };
 
         const formData = new FormData();
-
         formData.append("details", JSON.stringify(details));
 
         if (businessImage) {
@@ -449,7 +492,9 @@ function BusinessDetailsForm() {
             ...details,
             businessId: result.businessId,
             imageUrl: result.imageUrl || "",
+            proofUrl: result.proofUrl || "",
             businessImageName: businessImage?.name || "",
+            shopIdentityProofName: shopIdentityProof.name,
           })
         );
 
@@ -596,7 +641,7 @@ function BusinessDetailsForm() {
                   <div className="relative">
                     <Building2
                       size={18}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                      className="absolute left-3.5 top-5 text-slate-400"
                     />
 
                     <input
@@ -619,7 +664,7 @@ function BusinessDetailsForm() {
                   <div className="relative">
                     <UserRound
                       size={18}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                      className="absolute left-3.5 top-5 text-slate-400"
                     />
 
                     <input
@@ -638,7 +683,7 @@ function BusinessDetailsForm() {
                   <div className="relative">
                     <Phone
                       size={18}
-                      className={`absolute left-3.5 top-1/2 -translate-y-1/2 ${
+                      className={`absolute left-3.5 top-5.5 ${
                         isPhoneInvalid ? "text-red-500" : "text-slate-400"
                       }`}
                     />
@@ -668,7 +713,7 @@ function BusinessDetailsForm() {
               </div>
             </section>
 
-            {/* Business image */}
+            {/* Upload 1: Business image */}
             <section>
               <h2 className="mb-2 text-base font-bold text-slate-900">
                 Business image
@@ -716,12 +761,7 @@ function BusinessDetailsForm() {
                         </p>
 
                         <p className="mt-1 text-xs text-slate-500">
-                          {businessImage
-                            ? `${(
-                                businessImage.size /
-                                (1024 * 1024)
-                              ).toFixed(2)} MB`
-                            : ""}
+                          {businessImage ? formatFileSize(businessImage.size) : ""}
                         </p>
                       </div>
                     </div>
@@ -785,7 +825,7 @@ function BusinessDetailsForm() {
               )}
             </section>
 
-            {/* Identity proof */}
+            {/* Upload 2: Business identity proof */}
             <section>
               <h2 className="mb-2 text-base font-bold text-slate-900">
                 Business Identity Proof
@@ -796,21 +836,42 @@ function BusinessDetailsForm() {
 
               <p className="mb-4 text-sm text-slate-500">
                 Upload a shop registration certificate, trade licence, or other
-                valid business identity document.
+                valid business identity document. PDF, JPG, PNG or WebP, up to 5 MB.
               </p>
 
-              <div
-                className={`rounded-2xl border-2 border-dashed p-5 ${
-                  proofError
-                    ? "border-red-500 bg-red-50/60"
-                    : "border-slate-300 bg-slate-50"
-                }`}
-              >
-                {shopIdentityProof ? (
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              {shopIdentityProof ? (
+                <div
+                  className={`overflow-hidden rounded-2xl border bg-white ${
+                    proofError ? "border-red-500" : "border-slate-200"
+                  }`}
+                >
+                  {proofPreview ? (
+                    <div className="relative flex min-h-40 w-full items-center justify-center bg-slate-100 p-3 sm:p-5">
+                      <img
+                        src={proofPreview}
+                        alt="Business identity proof preview"
+                        className="block h-auto max-h-56 max-w-full rounded-xl object-contain"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={removeShopIdentityProof}
+                        aria-label="Remove identity proof"
+                        className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-md transition hover:bg-red-50 hover:text-red-600"
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-col gap-3 border-t border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
-                        <BriefcaseBusiness size={21} />
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                        {proofPreview ? (
+                          <ImagePlus size={20} />
+                        ) : (
+                          <FileText size={21} />
+                        )}
                       </div>
 
                       <div className="min-w-0">
@@ -819,54 +880,71 @@ function BusinessDetailsForm() {
                         </p>
 
                         <p className="mt-1 text-xs text-slate-500">
-                          {(shopIdentityProof.size / (1024 * 1024)).toFixed(2)}{" "}
-                          MB
+                          {formatFileSize(shopIdentityProof.size)}
                         </p>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShopIdentityProof(null);
-                        setProofError("");
-                        setError("");
-                      }}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
-                    >
-                      <X size={16} />
-                      Remove
-                    </button>
-                  </div>
-                ) : (
-                  <label className="flex cursor-pointer flex-col items-center text-center">
-                    <div
-                      className={`mb-3 flex h-14 w-14 items-center justify-center rounded-2xl ${
-                        proofError
-                          ? "bg-red-100 text-red-600"
-                          : "bg-indigo-100 text-indigo-600"
-                      }`}
-                    >
-                      <Plus size={26} />
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700">
+                        <Plus size={16} />
+                        Replace file
+
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={handleProofChange}
+                        />
+                      </label>
+
+                      {!proofPreview && (
+                        <button
+                          type="button"
+                          onClick={removeShopIdentityProof}
+                          className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
+                        >
+                          <X size={16} />
+                          Remove
+                        </button>
+                      )}
                     </div>
+                  </div>
+                </div>
+              ) : (
+                <label
+                  className={`flex min-h-48 w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-8 text-center transition ${
+                    proofError
+                      ? "border-red-500 bg-red-50/60 hover:bg-red-50"
+                      : "border-slate-300 bg-slate-50 hover:border-indigo-400 hover:bg-indigo-50/50"
+                  }`}
+                >
+                  <div
+                    className={`mb-3 flex h-14 w-14 items-center justify-center rounded-2xl ${
+                      proofError
+                        ? "bg-red-100 text-red-600"
+                        : "bg-indigo-100 text-indigo-600"
+                    }`}
+                  >
+                    <Plus size={26} />
+                  </div>
 
-                    <p className="text-sm font-semibold text-slate-800">
-                      Upload shop identity proof
-                    </p>
+                  <p className="text-sm font-semibold text-slate-800">
+                    Upload shop identity proof
+                  </p>
 
-                    <p className="mt-2 text-xs text-slate-500">
-                      PDF, JPG, PNG or WebP · Maximum 5 MB
-                    </p>
+                  <p className="mt-2 text-xs text-slate-500">
+                    PDF, JPG, PNG or WebP · Maximum 5 MB
+                  </p>
 
-                    <input
-                      type="file"
-                      accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={handleProofChange}
-                    />
-                  </label>
-                )}
-              </div>
+                  <input
+                    type="file"
+                    accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={handleProofChange}
+                  />
+                </label>
+              )}
 
               {proofError && (
                 <p className="mt-2 text-xs font-medium text-red-600">
@@ -888,7 +966,7 @@ function BusinessDetailsForm() {
                 <div className="relative">
                   <MapPin
                     size={18}
-                    className="absolute left-3.5 top-4 text-slate-400"
+                    className="absolute left-3.5 top-5 text-slate-400"
                   />
 
                   <textarea
@@ -1021,13 +1099,13 @@ function BusinessDetailsForm() {
 
               <button
                 type="submit"
-                disabled={saving || status === "loading"||!isFormComplete}
+                disabled={saving || status === "loading" || !isFormComplete}
                 className={`inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                   hasFieldError
                     ? "bg-red-600 text-white shadow-lg shadow-red-600/20 hover:bg-red-700"
                     : isFormComplete
                     ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/20 hover:bg-indigo-700"
-                    : "bg-slate-400 text-slate-700  cursor-not-allowed"
+                    : "cursor-not-allowed bg-slate-400 text-slate-700"
                 }`}
               >
                 {saving ? (

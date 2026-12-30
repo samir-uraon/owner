@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 
@@ -111,22 +110,20 @@ function getBusinessStatus(doc) {
     return "Suspended";
   }
 
-  if (
-    doc.isActive === true &&
-    ["suspended", "inactive"].includes(
-      String(doc.status || "").toLowerCase()
-    )
-  ) {
+  if (doc.isActive === true) {
     return "Active";
   }
 
-  return (
-    doc.status ||
-    (doc.isVerified === false ? "Pending" : "Active")
-  );
+  return doc.status || "Pending";
+}
+
+function getBusinessVerification(doc) {
+  return doc.isVerify === true;
 }
 
 function formatBusiness(doc, item) {
+  const isVerify = getBusinessVerification(doc);
+
   return {
     id: doc._id.toString(),
     category: item.key,
@@ -138,14 +135,16 @@ function formatBusiness(doc, item) {
       doc.ownerId?.toString?.() ||
       doc.userId?.toString?.() ||
       "",
-    isActive: doc.isActive !== false,
+    isActive: doc.isActive === true,
     status: getBusinessStatus(doc),
+    isVerify,
+    verificationStatus: isVerify ? "Verified" : "Unverified",
     createdAt: doc.createdAt || null,
   };
 }
 
 // ==========================================
-// UPDATE BUSINESS STATUS
+// UPDATE BUSINESS STATUS / VERIFICATION
 // PATCH /api/admin/businesses
 // ==========================================
 
@@ -193,24 +192,51 @@ export async function PATCH(req) {
       );
     }
 
-    if (!["suspend", "activate"].includes(action)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Invalid action",
-        },
-        { status: 400 }
-      );
-    }
-
-    const isActive = action === "activate";
-
     const client = await clientPromise;
     const db = client.db(DATABASE_NAME);
+    const collection = db.collection(selectedBusiness.collection);
 
-    const result = await db
-      .collection(selectedBusiness.collection)
-      .updateOne(
+    // VERIFY / UNVERIFY BUSINESS (only updates isVerify)
+    if (["verify", "unverify"].includes(action)) {
+      const isVerify = action === "verify";
+
+      const result = await collection.updateOne(
+        { _id: new ObjectId(id) },
+        {
+          $set: {
+            isVerify,
+            updatedAt: new Date(),
+          },
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Business not found",
+          },
+          { status: 404 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: isVerify
+          ? "Business verified successfully"
+          : "Business marked as unverified successfully",
+        id,
+        category,
+        isVerify,
+        verificationStatus: isVerify ? "Verified" : "Unverified",
+      });
+    }
+
+    // SUSPEND / ACTIVATE BUSINESS (only updates isActive)
+    if (["suspend", "activate"].includes(action)) {
+      const isActive = action === "activate";
+
+      const result = await collection.updateOne(
         {
           _id: new ObjectId(id),
         },
@@ -222,33 +248,42 @@ export async function PATCH(req) {
         }
       );
 
-    if (result.matchedCount === 0) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Business not found",
-        },
-        { status: 404 }
-      );
-    }
+      if (result.matchedCount === 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Business not found",
+          },
+          { status: 404 }
+        );
+      }
 
-    return NextResponse.json({
-      success: true,
-      message: isActive
-        ? "Business activated successfully"
-        : "Business suspended successfully",
-      id,
-      category,
-      isActive,
-      status: isActive ? "Active" : "Suspended",
-    });
-  } catch (error) {
-    console.error("Admin business status update error:", error);
+      return NextResponse.json({
+        success: true,
+        message: isActive
+          ? "Business activated successfully"
+          : "Business suspended successfully",
+        id,
+        category,
+        isActive,
+        status: isActive ? "Active" : "Suspended",
+      });
+    }
 
     return NextResponse.json(
       {
         success: false,
-        message: "Failed to update business status",
+        message: "Invalid action",
+      },
+      { status: 400 }
+    );
+  } catch (error) {
+    console.error("Admin business update error:", error);
+
+    return NextResponse.json(
+      {
+        success: false,
+        message: "Failed to update business",
       },
       { status: 500 }
     );

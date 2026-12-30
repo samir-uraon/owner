@@ -1,4 +1,3 @@
-
 import { Suspense } from "react";
 import { connection } from "next/server";
 
@@ -7,6 +6,8 @@ import { getAdminSession } from "@/lib/admin-auth";
 import AdminLogin from "./AdminLogin";
 import AdminDashboardLayout from "./AdminDashboardLayout";
 import EnableNotifications from "@/components/EnableNotification";
+
+export const instant = false;
 
 // ============================================
 // ADMIN LOADING
@@ -40,12 +41,12 @@ async function AdminAccess({ children }) {
   return (
     <AdminDashboardLayout>
       {/* Admin notifications */}
-  <EnableNotifications
-      adminMode
-      adminEmail={
-        session?.user?.email || session?.email || ""
-      }
-    />
+      <EnableNotifications
+        adminMode
+        adminEmail={
+          session?.user?.email || session?.email || ""
+        }
+      />
 
       {/* Admin pages */}
       {children}

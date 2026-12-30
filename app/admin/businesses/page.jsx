@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
@@ -21,6 +20,9 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Power,
+  BadgeCheck,
+  ShieldAlert,
+  FileText,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -95,7 +97,7 @@ function formatValue(value) {
 }
 
 // ==========================================
-// BUSINESS STATUS HELPERS
+// BUSINESS STATUS & VERIFICATION HELPERS
 // ==========================================
 
 function isBusinessActive(business) {
@@ -103,10 +105,12 @@ function isBusinessActive(business) {
 
   const status = String(business?.status || "").toLowerCase();
 
+  // Added "pending" so the Activate button appears for pending businesses
   if (
     status.includes("suspend") ||
     status.includes("inactive") ||
-    status.includes("reject")
+    status.includes("reject") ||
+    status.includes("pending")
   ) {
     return false;
   }
@@ -114,12 +118,42 @@ function isBusinessActive(business) {
   return true;
 }
 
+function isBusinessVerified(business) {
+  return (
+    business?.isVerify === true ||
+    business?.details?.isVerify === true
+  );
+}
+
 // ==========================================
-// IMAGE HELPERS
+// IMAGE & PDF HELPERS
 // ==========================================
+
+function isPdfValue(label, value) {
+  if (typeof value !== "string" || !value.trim()) {
+    return false;
+  }
+
+  const url = value.trim();
+
+  if (!/^https?:\/\//i.test(url)) {
+    return false;
+  }
+
+  const pdfExtension = /\.pdf(?:[?#].*)?$/i.test(url);
+  const pdfFormat = /[?&](?:format|fm)=pdf/i.test(url);
+  const pdfInPath = /\/pdf\//i.test(url);
+
+  return pdfExtension || pdfFormat || pdfInPath;
+}
 
 function isImageValue(label, value) {
   if (typeof value !== "string" || !value.trim()) {
+    return false;
+  }
+
+  // Never treat PDF URLs as images
+  if (isPdfValue(label, value)) {
     return false;
   }
 
@@ -132,7 +166,7 @@ function isImageValue(label, value) {
   const fieldName = String(label || "").toLowerCase();
 
   const imageField =
-    /image|photo|picture|avatar|logo|thumbnail|banner|signature/.test(
+    /image|photo|picture|avatar|logo|thumbnail|banner|signature|proof/.test(
       fieldName
     );
 
@@ -183,6 +217,46 @@ function collectImages(data, parentLabel = "", images = [], depth = 0) {
   });
 
   return images;
+}
+
+function collectDocuments(data, parentLabel = "", docs = [], depth = 0) {
+  if (!data || depth > 8) {
+    return docs;
+  }
+
+  if (Array.isArray(data)) {
+    data.forEach((item, index) => {
+      if (typeof item === "string" && isPdfValue(parentLabel, item)) {
+        docs.push({
+          label: `${formatLabel(parentLabel)} ${index + 1}`,
+          url: item,
+        });
+      } else if (item && typeof item === "object") {
+        collectDocuments(item, parentLabel, docs, depth + 1);
+      }
+    });
+
+    return docs;
+  }
+
+  if (typeof data !== "object") {
+    return docs;
+  }
+
+  Object.entries(data).forEach(([key, value]) => {
+    if (HIDDEN_FIELDS.has(key)) return;
+
+    if (typeof value === "string" && isPdfValue(key, value)) {
+      docs.push({
+        label: formatLabel(key),
+        url: value,
+      });
+    } else if (value && typeof value === "object") {
+      collectDocuments(value, key, docs, depth + 1);
+    }
+  });
+
+  return docs;
 }
 
 // ==========================================
@@ -267,6 +341,58 @@ function CoordinateNavigation({ coordinates }) {
       Navigate in Google Maps
       <ExternalLink size={14} />
     </a>
+  );
+}
+
+// ==========================================
+// PDF DOCUMENTS SECTION
+// ==========================================
+
+function BusinessDocumentsSection({ documents, onPreview }) {
+  if (!documents.length) return null;
+
+  return (
+    <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white">
+      <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+        <div>
+          <h3 className="text-sm font-bold text-black">
+            Documents & ID Proofs (PDF)
+          </h3>
+          <p className="mt-0.5 text-xs text-gray-500">
+            Click a document to preview it inside the viewer
+          </p>
+        </div>
+
+        <span className="rounded-full bg-red-50 px-3 py-1 text-xs font-semibold text-red-700">
+          {documents.length}{" "}
+          {documents.length === 1 ? "document" : "documents"}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+        {documents.map((doc, index) => (
+          <button
+            key={`${doc.url}-${index}`}
+            type="button"
+            onClick={() => onPreview(doc)}
+            className="group flex items-center gap-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-violet-300 hover:bg-violet-50/50"
+          >
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-600">
+              <FileText size={22} />
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-gray-900">
+                {doc.label}
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-violet-600 group-hover:underline">
+                Click to preview PDF
+              </p>
+            </div>
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -423,7 +549,7 @@ function DetailField({ label, value }) {
     return null;
   }
 
-  if (isImageValue(label, value)) {
+  if (isImageValue(label, value) || isPdfValue(label, value)) {
     return null;
   }
 
@@ -671,9 +797,16 @@ export default function AdminBusinessesPage() {
   const [businessDetails, setBusinessDetails] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  // PDF PREVIEW MODAL STATE
+  const [previewPdf, setPreviewPdf] = useState(null);
+
   // BUSINESS STATUS STATES
   const [statusTarget, setStatusTarget] = useState(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
+
+  // BUSINESS VERIFICATION STATES
+  const [verifyTarget, setVerifyTarget] = useState(null);
+  const [verifyUpdating, setVerifyUpdating] = useState(false);
 
   // ==========================================
   // FETCH BUSINESSES
@@ -779,6 +912,11 @@ export default function AdminBusinessesPage() {
 
     return "bg-gray-100 text-gray-600";
   };
+
+  const getVerifyStyle = (verified) =>
+    verified
+      ? "bg-blue-50 text-blue-700"
+      : "bg-amber-50 text-amber-700";
 
   // ==========================================
   // FETCH BUSINESS DETAILS
@@ -933,10 +1071,141 @@ export default function AdminBusinessesPage() {
     }
   };
 
+  // ==========================================
+  // VERIFY / UNVERIFY BUSINESS
+  // ==========================================
+
+  const openVerifyConfirmation = (business) => {
+    if (!business || verifyUpdating) return;
+
+    setVerifyTarget({
+      id: business.id,
+      category: business.category,
+      name: business.name,
+      isVerified: isBusinessVerified(business),
+    });
+  };
+
+  const closeVerifyConfirmation = () => {
+    if (verifyUpdating) return;
+    setVerifyTarget(null);
+  };
+
+  const handleBusinessVerifyUpdate = async () => {
+    if (!verifyTarget || verifyUpdating) return;
+
+    try {
+      setVerifyUpdating(true);
+
+      const action = verifyTarget.isVerified ? "unverify" : "verify";
+
+      const response = await fetch("/api/admin/businesses", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          id: verifyTarget.id,
+          category: verifyTarget.category,
+          action,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.message || "Unable to update verification status"
+        );
+      }
+
+      const updatedIsVerify =
+        typeof data.isVerify === "boolean"
+          ? data.isVerify
+          : !verifyTarget.isVerified;
+
+      // Update table immediately.
+      setBusinesses((current) =>
+        current.map((business) =>
+          business.id === verifyTarget.id &&
+          business.category === verifyTarget.category
+            ? {
+                ...business,
+                isVerify: updatedIsVerify,
+                verificationStatus: updatedIsVerify
+                  ? "Verified"
+                  : "Unverified",
+              }
+            : business
+        )
+      );
+
+      // Update selected business.
+      setSelectedBusiness((current) => {
+        if (
+          current?.id !== verifyTarget.id ||
+          current?.category !== verifyTarget.category
+        ) {
+          return current;
+        }
+
+        return {
+          ...current,
+          isVerify: updatedIsVerify,
+          verificationStatus: updatedIsVerify
+            ? "Verified"
+            : "Unverified",
+        };
+      });
+
+      // Update business detail modal.
+      setBusinessDetails((current) => {
+        if (
+          current?.id !== verifyTarget.id ||
+          current?.category !== verifyTarget.category
+        ) {
+          return current;
+        }
+
+        return {
+          ...current,
+          isVerify: updatedIsVerify,
+          verificationStatus: updatedIsVerify
+            ? "Verified"
+            : "Unverified",
+          details: {
+            ...current.details,
+            isVerify: updatedIsVerify,
+          },
+        };
+      });
+
+      setVerifyTarget(null);
+
+      toast.success(
+        data.message ||
+          `Business ${
+            updatedIsVerify ? "verified" : "marked as unverified"
+          } successfully`
+      );
+
+      // Refresh the table with the latest database values.
+      await fetchBusinesses(page);
+    } catch (error) {
+      console.error("Business verify update error:", error);
+      toast.error(
+        error.message || "Failed to update verification status"
+      );
+    } finally {
+      setVerifyUpdating(false);
+    }
+  };
+
   const closeDetails = () => {
     setShowDetails(false);
     setSelectedBusiness(null);
     setBusinessDetails(null);
+    setPreviewPdf(null);
   };
 
   const copyValue = async (value) => {
@@ -958,8 +1227,10 @@ export default function AdminBusinessesPage() {
     "";
 
   const businessImages = details ? collectImages(details) : [];
+  const businessDocuments = details ? collectDocuments(details) : [];
 
   const detailBusinessActive = isBusinessActive(businessDetails);
+  const detailBusinessVerified = isBusinessVerified(businessDetails);
 
   // ==========================================
   // RENDER
@@ -1104,17 +1375,17 @@ export default function AdminBusinessesPage() {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[1100px] text-left">
+                <table className="w-full min-w-[1280px] text-left">
                   <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
                     <tr>
                       <th className="px-5 py-4 font-semibold">Business</th>
                       <th className="px-5 py-4 font-semibold">Category</th>
                       <th className="px-5 py-4 font-semibold">Location</th>
                       <th className="px-5 py-4 font-semibold">Status</th>
+                      <th className="px-5 py-4 font-semibold">Verify Status</th>
                       <th className="px-5 py-4 font-semibold">Created</th>
                       <th className="px-5 py-4 font-semibold">Details</th>
-<th className="px-5 py-4 font-semibold">Action</th>
-                     
+                      <th className="px-5 py-4 font-semibold">Action</th>
                     </tr>
                   </thead>
 
@@ -1124,6 +1395,7 @@ export default function AdminBusinessesPage() {
                         CATEGORY_ICONS[business.category] || Building2;
 
                       const active = isBusinessActive(business);
+                      const verified = isBusinessVerified(business);
 
                       return (
                         <tr
@@ -1175,36 +1447,74 @@ export default function AdminBusinessesPage() {
                             </span>
                           </td>
 
+                          <td className="px-5 py-4">
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${getVerifyStyle(
+                                verified
+                              )}`}
+                            >
+                              {verified ? (
+                                <BadgeCheck size={14} />
+                              ) : (
+                                <ShieldAlert size={14} />
+                              )}
+                              {verified ? "Verified" : "Unverified"}
+                            </span>
+                          </td>
+
                           <td className="px-5 py-4 text-sm text-gray-500">
                             {formatDate(business.createdAt)}
                           </td>
 
-                      {/* DETAILS COLUMN */}
-<td className="px-5 py-4">
-  <button
-    onClick={() => handleViewDetails(business)}
-    className="inline-flex items-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 hover:bg-violet-100"
-  >
-    <Eye size={15} />
-    View Details
-  </button>
-</td>
+                          {/* DETAILS COLUMN */}
+                          <td className="px-5 py-4">
+                            <button
+                              onClick={() => handleViewDetails(business)}
+                              className="inline-flex items-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 hover:bg-violet-100"
+                            >
+                              <Eye size={15} />
+                              View Details
+                            </button>
+                          </td>
 
-{/* STATUS ACTION COLUMN */}
-<td className="px-5 py-4">
-  <button
-    onClick={() => openStatusConfirmation(business)}
-    disabled={statusUpdating}
-    className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold disabled:opacity-50 ${
-      active
-        ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
-        : "border-green-200 bg-green-50 text-green-700 hover:bg-green-100"
-    }`}
-  >
-    <Power size={15} />
-    {active ? "Suspend" : "Activate"}
-  </button>
-</td>
+                          {/* ACTION COLUMN */}
+                          <td className="px-5 py-4">
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() =>
+                                  openVerifyConfirmation(business)
+                                }
+                                disabled={verifyUpdating}
+                                className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold disabled:opacity-50 ${
+                                  verified
+                                    ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                                    : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                                }`}
+                              >
+                                {verified ? (
+                                  <ShieldAlert size={15} />
+                                ) : (
+                                  <BadgeCheck size={15} />
+                                )}
+                                {verified ? "Unverify" : "Verify"}
+                              </button>
+
+                              <button
+                                onClick={() =>
+                                  openStatusConfirmation(business)
+                                }
+                                disabled={statusUpdating}
+                                className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold disabled:opacity-50 ${
+                                  active
+                                    ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                                    : "border-green-200 bg-green-50 text-green-700 hover:bg-green-100"
+                                }`}
+                              >
+                                <Power size={15} />
+                                {active ? "Suspend" : "Activate"}
+                              </button>
+                            </div>
+                          </td>
                         </tr>
                       );
                     })}
@@ -1309,6 +1619,31 @@ export default function AdminBusinessesPage() {
                     {businessDetails?.status || selectedBusiness?.status}
                   </span>
                 )}
+
+                <span
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold ${getVerifyStyle(
+                    businessDetails
+                      ? detailBusinessVerified
+                      : isBusinessVerified(selectedBusiness)
+                  )}`}
+                >
+                  {(
+                    businessDetails
+                      ? detailBusinessVerified
+                      : isBusinessVerified(selectedBusiness)
+                  ) ? (
+                    <BadgeCheck size={14} />
+                  ) : (
+                    <ShieldAlert size={14} />
+                  )}
+                  {(
+                    businessDetails
+                      ? detailBusinessVerified
+                      : isBusinessVerified(selectedBusiness)
+                  )
+                    ? "Verified"
+                    : "Unverified"}
+                </span>
               </div>
             </div>
 
@@ -1333,6 +1668,13 @@ export default function AdminBusinessesPage() {
                   {/* BUSINESS IMAGES */}
 
                   <BusinessImageGallery images={businessImages} />
+
+                  {/* BUSINESS PDF DOCUMENTS */}
+
+                  <BusinessDocumentsSection
+                    documents={businessDocuments}
+                    onPreview={(doc) => setPreviewPdf(doc)}
+                  />
 
                   {/* BASIC INFORMATION */}
 
@@ -1369,12 +1711,15 @@ export default function AdminBusinessesPage() {
                       />
 
                       <DetailField
-                        label="Account Status"
+                        label="Verification Status"
                         value={
-                          businessDetails.isActive === false
-                            ? "Suspended"
-                            : "Active"
+                          detailBusinessVerified ? "Verified" : "Unverified"
                         }
+                      />
+
+                      <DetailField
+                        label="Account Status"
+                        value={detailBusinessActive ? "Active" : "Inactive"}
                       />
 
                       <DetailField
@@ -1458,7 +1803,7 @@ export default function AdminBusinessesPage() {
 
                         if (
                           typeof value === "string" &&
-                          isImageValue(key, value)
+                          (isImageValue(key, value) || isPdfValue(key, value))
                         ) {
                           return null;
                         }
@@ -1550,25 +1895,53 @@ export default function AdminBusinessesPage() {
                 Business information from Zeriy database
               </p>
 
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 {businessDetails && (
-                  <button
-                    onClick={() =>
-                      openStatusConfirmation({
-                        ...businessDetails,
-                        isActive: detailBusinessActive,
-                      })
-                    }
-                    disabled={statusUpdating}
-                    className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50 ${
-                      detailBusinessActive
-                        ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
-                        : "border-green-200 bg-green-50 text-green-700 hover:bg-green-100"
-                    }`}
-                  >
-                    <Power size={15} />
-                    {detailBusinessActive ? "Suspend Business" : "Activate Business"}
-                  </button>
+                  <>
+                    <button
+                      onClick={() =>
+                        openVerifyConfirmation({
+                          ...businessDetails,
+                          isVerify: detailBusinessVerified,
+                        })
+                      }
+                      disabled={verifyUpdating}
+                      className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50 ${
+                        detailBusinessVerified
+                          ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                          : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                      }`}
+                    >
+                      {detailBusinessVerified ? (
+                        <ShieldAlert size={15} />
+                      ) : (
+                        <BadgeCheck size={15} />
+                      )}
+                      {detailBusinessVerified
+                        ? "Mark Unverified"
+                        : "Verify Business"}
+                    </button>
+
+                    <button
+                      onClick={() =>
+                        openStatusConfirmation({
+                          ...businessDetails,
+                          isActive: detailBusinessActive,
+                        })
+                      }
+                      disabled={statusUpdating}
+                      className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50 ${
+                        detailBusinessActive
+                          ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                          : "border-green-200 bg-green-50 text-green-700 hover:bg-green-100"
+                      }`}
+                    >
+                      <Power size={15} />
+                      {detailBusinessActive
+                        ? "Suspend Business"
+                        : "Activate Business"}
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -1578,6 +1951,179 @@ export default function AdminBusinessesPage() {
                   Close
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==========================================
+          PDF PREVIEW IFRAME MODAL
+      ========================================== */}
+
+      {previewPdf && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setPreviewPdf(null);
+            }
+          }}
+        >
+          <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/20 bg-white shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-gray-200 bg-white px-5 py-4">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600">
+                  <FileText size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-bold text-gray-900">
+                    {previewPdf.label}
+                  </h3>
+                  <p className="text-xs text-gray-500">PDF Document Preview</p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <a
+                  href={previewPdf.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-700 transition hover:bg-gray-100"
+                >
+                  <ExternalLink size={14} />
+                  Open in new tab
+                </a>
+
+                <button
+                  onClick={() => setPreviewPdf(null)}
+                  className="rounded-lg p-2 text-gray-500 transition hover:bg-gray-100 hover:text-gray-900"
+                  aria-label="Close PDF preview"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 bg-gray-100">
+              <iframe
+                src={previewPdf.url}
+                title={previewPdf.label}
+                className="h-full w-full border-0"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==========================================
+          VERIFY / UNVERIFY CONFIRMATION MODAL
+      ========================================== */}
+
+      {verifyTarget && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              closeVerifyConfirmation();
+            }
+          }}
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
+              <h3 className="text-base font-bold text-gray-900">
+                {verifyTarget.isVerified
+                  ? "Unverify Business"
+                  : "Verify Business"}
+              </h3>
+
+              <button
+                onClick={closeVerifyConfirmation}
+                disabled={verifyUpdating}
+                className="rounded-lg p-2 text-gray-500 transition hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50"
+                aria-label="Close confirmation"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5">
+              <div
+                className={`mb-4 flex h-12 w-12 items-center justify-center rounded-xl ${
+                  verifyTarget.isVerified
+                    ? "bg-amber-50 text-amber-600"
+                    : "bg-blue-50 text-blue-600"
+                }`}
+              >
+                {verifyTarget.isVerified ? (
+                  <ShieldAlert size={23} />
+                ) : (
+                  <BadgeCheck size={23} />
+                )}
+              </div>
+
+              <p className="text-sm leading-6 text-gray-700">
+                {verifyTarget.isVerified
+                  ? "Are you sure you want to remove verification from this business?"
+                  : "Are you sure you want to mark this business as verified?"}
+              </p>
+
+              <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-3">
+                <p className="text-xs font-medium text-gray-500">
+                  Business Name
+                </p>
+                <p className="mt-1 break-words text-sm font-semibold text-gray-900">
+                  {verifyTarget.name || "Business"}
+                </p>
+
+                <p className="mt-2 text-xs font-medium text-gray-500">
+                  Business ID
+                </p>
+                <p className="mt-1 break-all text-xs text-gray-700">
+                  {verifyTarget.id}
+                </p>
+              </div>
+
+              <p className="mt-4 text-xs leading-5 text-gray-500">
+                {verifyTarget.isVerified
+                  ? "This action will mark the business as unverified. You can verify it again later."
+                  : "This action will mark the business as verified across the platform."}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-gray-200 bg-white px-5 py-4">
+              <button
+                onClick={closeVerifyConfirmation}
+                disabled={verifyUpdating}
+                className="rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+
+              <button
+                onClick={handleBusinessVerifyUpdate}
+                disabled={verifyUpdating}
+                className={`inline-flex min-w-32 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                  verifyTarget.isVerified
+                    ? "bg-amber-600 hover:bg-amber-700"
+                    : "bg-blue-600 hover:bg-blue-700"
+                }`}
+              >
+                {verifyUpdating ? (
+                  <>
+                    <LoaderCircle size={16} className="animate-spin" />
+                    Updating...
+                  </>
+                ) : (
+                  <>
+                    {verifyTarget.isVerified ? (
+                      <ShieldAlert size={16} />
+                    ) : (
+                      <BadgeCheck size={16} />
+                    )}
+                    {verifyTarget.isVerified ? "Unverify" : "Verify"}
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>

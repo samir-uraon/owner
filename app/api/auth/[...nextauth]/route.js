@@ -23,6 +23,39 @@ function normalizeRole(value) {
   return String(value || "").trim().toLowerCase();
 }
 
+function getRequestedLoginRole(cookieStore) {
+  const directRole = normalizeRole(
+    cookieStore.get("zeriy_login_role")?.value
+  );
+
+  if (LOGIN_ROLES.includes(directRole)) {
+    return directRole;
+  }
+
+  const rawCallbackUrl =
+    cookieStore.get("__Secure-next-auth.callback-url")?.value ||
+    cookieStore.get("next-auth.callback-url")?.value;
+
+  if (rawCallbackUrl) {
+    try {
+      const parsed = new URL(decodeURIComponent(rawCallbackUrl));
+      const queryRole = normalizeRole(parsed.searchParams.get("role"));
+
+      if (LOGIN_ROLES.includes(queryRole)) {
+        return queryRole;
+      }
+
+      if (parsed.pathname.startsWith("/doctor")) return "doctor";
+      if (parsed.pathname.startsWith("/staff")) return "staff";
+      if (parsed.pathname.startsWith("/owner")) return "owner";
+    } catch {
+      return "";
+    }
+  }
+
+  return "";
+}
+
 // ==========================================
 // ACCOUNT COLLECTION
 // ==========================================
@@ -41,7 +74,6 @@ function getRoleCollection(role) {
 // ACCOUNT STATUS
 // ==========================================
 
-// Owner must be verified and not suspended.
 function isOwnerActive(owner) {
   if (!owner || owner.isVerified !== true) return false;
 
@@ -52,7 +84,6 @@ function isOwnerActive(owner) {
   );
 }
 
-// Staff and doctor must have an active status.
 function isActiveAccount(account) {
   return (
     account?.isActive === true ||
@@ -263,18 +294,10 @@ async function verifyPassword(password, storedPassword) {
 
 export const authOptions = {
   providers: [
-    // ======================================
-    // GOOGLE LOGIN
-    // ======================================
-
     GoogleProvider({
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     }),
-
-    // ======================================
-    // CREDENTIALS LOGIN
-    // ======================================
 
     CredentialsProvider({
       id: "credentials",
@@ -311,10 +334,6 @@ export const authOptions = {
           const db = client.db(DATABASE_NAME);
           const now = new Date();
 
-          // ==================================
-          // OWNER LOGIN AFTER OTP VERIFICATION
-          // ==================================
-
           if (credentials?.verificationToken) {
             if (role !== "owner") return null;
 
@@ -324,34 +343,34 @@ export const authOptions = {
               .digest("hex");
 
             const ticketResult = await db
-  .collection("otpLoginTokens")
-  .findOneAndUpdate(
-    {
-      tokenHash,
-      role: "owner",
-      expiresAt: { $gt: now },
-      consumedAt: null,
-    },
-    {
-      $set: {
-        consumedAt: now,
-      },
-    },
-    {
-      returnDocument: "after",
-    }
-  );
+              .collection("otpLoginTokens")
+              .findOneAndUpdate(
+                {
+                  tokenHash,
+                  role: "owner",
+                  expiresAt: { $gt: now },
+                  consumedAt: null,
+                },
+                {
+                  $set: {
+                    consumedAt: now,
+                  },
+                },
+                {
+                  returnDocument: "after",
+                }
+              );
 
-const ticket = ticketResult?.value ?? ticketResult;
+            const ticket = ticketResult?.value ?? ticketResult;
 
-if (!ticket?.email) return null;
+            if (!ticket?.email) return null;
 
-const owner = await db.collection("owners").findOne({
-  email: normalizeEmail(ticket.email),
-  isVerified: true,
-});
+            const owner = await db.collection("owners").findOne({
+              email: normalizeEmail(ticket.email),
+              isVerified: true,
+            });
 
-return toOwnerUser(owner);
+            return toOwnerUser(owner);
           }
 
           const identifier = String(
@@ -364,16 +383,10 @@ return toOwnerUser(owner);
             return null;
           }
 
-          // ==================================
-          // SUPER ADMIN LOGIN
-          // ==================================
-
           if (role === "admin") {
             const email = normalizeEmail(identifier);
 
-            const adminEmails = (
-              process.env.ADMIN_EMAILS || ""
-            )
+            const adminEmails = (process.env.ADMIN_EMAILS || "")
               .split(",")
               .map(normalizeEmail)
               .filter(Boolean);
@@ -406,10 +419,6 @@ return toOwnerUser(owner);
             };
           }
 
-          // ==================================
-          // OWNER LOGIN
-          // ==================================
-
           if (role === "owner") {
             const conditions = identifier.includes("@")
               ? [{ email: normalizeEmail(identifier) }]
@@ -433,10 +442,6 @@ return toOwnerUser(owner);
 
             return toOwnerUser(owner);
           }
-
-          // ==================================
-          // STAFF AND DOCTOR LOGIN
-          // ==================================
 
           const conditions = getTeamConditions(identifier);
 
@@ -483,10 +488,6 @@ return toOwnerUser(owner);
   },
 
   callbacks: {
-    // ======================================
-    // GOOGLE SIGN-IN
-    // ======================================
-
     async signIn({ user, account }) {
       if (account?.provider !== "google") return true;
       if (!user.email) return false;
@@ -497,13 +498,9 @@ return toOwnerUser(owner);
         const email = normalizeEmail(user.email);
         const cookieStore = await cookies();
 
-        const requestedRole = normalizeRole(
-          cookieStore.get("zeriy_login_role")?.value
-        );
-
+        const requestedRole = getRequestedLoginRole(cookieStore);
         const now = new Date();
 
-        // Clear role cookie after reading so future logins stay clean
         try {
           cookieStore.set("zeriy_login_role", "", {
             path: "/",
@@ -511,15 +508,9 @@ return toOwnerUser(owner);
           });
         } catch {}
 
-        // If cookie is missing/invalid, do not auto-create an owner account
         if (!LOGIN_ROLES.includes(requestedRole)) {
           return "/signin?error=RoleRequired";
         }
-
-        // ==================================
-        // GOOGLE STAFF / DOCTOR LOGIN ONLY
-        // NEVER CREATE A NEW ACCOUNT
-        // ==================================
 
         if (TEAM_ROLES.includes(requestedRole)) {
           const teamMember = await findTeamMemberByEmail(
@@ -550,10 +541,6 @@ return toOwnerUser(owner);
 
           return true;
         }
-
-        // ==================================
-        // GOOGLE OWNER LOGIN / SIGNUP
-        // ==================================
 
         const owners = db.collection("owners");
 
@@ -627,12 +614,7 @@ return toOwnerUser(owner);
       }
     },
 
-    // ======================================
-    // JWT CALLBACK
-    // ======================================
-
     async jwt({ token, user, trigger }) {
-      // INITIAL LOGIN
       if (user) {
         token.id = user.id || user._id?.toString() || "";
         token.name = user.name || "";
@@ -642,11 +624,6 @@ return toOwnerUser(owner);
         token.isConfigured = user.isConfigured ?? false;
         token.accountSuspended = false;
       }
-
-      // ====================================
-      // CHECK OWNER, STAFF AND DOCTOR STATUS
-      // EVERY TIME THE SESSION IS VALIDATED
-      // ====================================
 
       const role = normalizeRole(token.role);
 
@@ -685,11 +662,6 @@ return toOwnerUser(owner);
         }
       }
 
-      // ====================================
-      // REFRESH NOTIFICATION STATUS
-      // ON LOGIN OR SESSION UPDATE
-      // ====================================
-
       if (user || trigger === "update") {
         const notificationStatus = await getNotificationStatus(
           token.id,
@@ -703,10 +675,6 @@ return toOwnerUser(owner);
 
       return token;
     },
-
-    // ======================================
-    // SESSION CALLBACK
-    // ======================================
 
     async session({ session, token }) {
       if (session.user) {
@@ -729,10 +697,6 @@ return toOwnerUser(owner);
 
       return session;
     },
-
-    // ======================================
-    // REDIRECT
-    // ======================================
 
     async redirect({ url, baseUrl }) {
       if (url.startsWith("/")) {

@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { Readable } from "node:stream";
@@ -56,8 +55,8 @@ function escapeRegex(value) {
 function isCloudinaryConfigured() {
   return Boolean(
     process.env.CLOUDINARY_CLOUD_NAME &&
-    process.env.CLOUDINARY_API_KEY &&
-    process.env.CLOUDINARY_API_SECRET
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
   );
 }
 
@@ -105,31 +104,47 @@ function uploadImageToCloudinary(buffer, mimetype) {
   });
 }
 
+
 function uploadProofToCloudinary(buffer, mimetype) {
   const isPdf = mimetype === "application/pdf";
-  const resourceType = isPdf ? "raw" : "image";
 
   return new Promise((resolve, reject) => {
+    const publicId = isPdf
+      ? `shop-proof-${randomUUID()}.pdf`
+      : `shop-proof-${randomUUID()}`;
+
     const options = {
       folder: "zeriy/business-identity-proofs",
-      resource_type: resourceType,
-      public_id: isPdf
-        ? `shop-proof-${randomUUID()}.pdf`
-        : `shop-proof-${randomUUID()}`,
+
+      resource_type: isPdf ? "raw" : "image",
+
+      public_id: publicId,
+
+      type: "upload",
+
       context: {
         source: "zeriy-business-registration",
         original_mimetype: mimetype,
       },
-    };
 
-    if (!isPdf) {
-      options.allowed_formats = ["jpg", "jpeg", "png", "webp"];
-    }
+      ...(isPdf
+        ? {}
+        : {
+            allowed_formats: ["jpg", "jpeg", "png", "webp"],
+            transformation: [
+              {
+                quality: "auto",
+                fetch_format: "auto",
+              },
+            ],
+          }),
+    };
 
     const stream = cloudinary.uploader.upload_stream(
       options,
       (error, result) => {
         if (error) {
+          console.error("Cloudinary proof upload error:", error);
           reject(error);
           return;
         }
@@ -142,7 +157,8 @@ function uploadProofToCloudinary(buffer, mimetype) {
         resolve({
           url: result.secure_url,
           publicId: result.public_id,
-          resourceType,
+          resourceType: isPdf ? "raw" : "image",
+          format: result.format,
         });
       }
     );
@@ -150,6 +166,7 @@ function uploadProofToCloudinary(buffer, mimetype) {
     Readable.from(buffer).pipe(stream);
   });
 }
+
 
 function validateImageSignature(buffer, mimetype) {
   const isJpeg =
@@ -161,10 +178,7 @@ function validateImageSignature(buffer, mimetype) {
   const isPng =
     buffer.length >= 8 &&
     buffer.subarray(0, 8).equals(
-      Buffer.from([
-        0x89, 0x50, 0x4e, 0x47,
-        0x0d, 0x0a, 0x1a, 0x0a,
-      ])
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     );
 
   const isWebp =
@@ -290,7 +304,6 @@ export async function POST(req) {
       );
     }
 
-    // Identity proof is mandatory.
     if (!proofFile) {
       return NextResponse.json(
         {
@@ -379,8 +392,7 @@ export async function POST(req) {
 
     if (
       pincode !== undefined &&
-      (typeof pincode !== "string" ||
-        !/^\d{6}$/.test(pincode.trim()))
+      (typeof pincode !== "string" || !/^\d{6}$/.test(pincode.trim()))
     ) {
       return NextResponse.json(
         {
@@ -427,7 +439,6 @@ export async function POST(req) {
       );
     }
 
-    // Validate optional business image.
     if (imageFile) {
       if (!ALLOWED_IMAGE_TYPES.includes(imageFile.type)) {
         return NextResponse.json(
@@ -450,7 +461,6 @@ export async function POST(req) {
       }
     }
 
-    // Validate mandatory identity proof.
     if (!ALLOWED_PROOF_TYPES.includes(proofFile.type)) {
       return NextResponse.json(
         {
@@ -475,9 +485,7 @@ export async function POST(req) {
       throw new Error("Cloudinary environment variables are missing.");
     }
 
-    const normalizedEmail = session.user.email
-      .trim()
-      .toLowerCase();
+    const normalizedEmail = session.user.email.trim().toLowerCase();
 
     const client = await clientPromise;
     db = client.db(process.env.MONGODB);
@@ -517,7 +525,6 @@ export async function POST(req) {
       resourceType: "image",
     };
 
-    // Upload optional business image.
     if (imageFile) {
       const buffer = Buffer.from(await imageFile.arrayBuffer());
 
@@ -531,18 +538,11 @@ export async function POST(req) {
         );
       }
 
-      imageData = await uploadImageToCloudinary(
-        buffer,
-        imageFile.type
-      );
-
+      imageData = await uploadImageToCloudinary(buffer, imageFile.type);
       uploadedAssets.push(imageData);
     }
 
-    // Upload mandatory shop identity proof.
-    const proofBuffer = Buffer.from(
-      await proofFile.arrayBuffer()
-    );
+    const proofBuffer = Buffer.from(await proofFile.arrayBuffer());
 
     if (!validateProofSignature(proofBuffer, proofFile.type)) {
       return NextResponse.json(
@@ -558,17 +558,16 @@ export async function POST(req) {
       proofBuffer,
       proofFile.type
     );
-
     uploadedAssets.push(proofData);
 
     const now = new Date();
 
-    const businessData = {
+  const businessData = {
       ownerId,
       ownerName: owner.name || session.user.name || "",
       ownerEmail: normalizedEmail,
-  // Business verification status.
-  isVerify: false,
+      isVerify: false,
+     
       category,
       categoryName: categoryConfig.title,
 
@@ -578,8 +577,7 @@ export async function POST(req) {
 
       address: address.trim(),
       city: typeof city === "string" ? city.trim() : "",
-      pincode:
-        typeof pincode === "string" ? pincode.trim() : "",
+      pincode: typeof pincode === "string" ? pincode.trim() : "",
 
       lat,
       lng,
@@ -587,7 +585,6 @@ export async function POST(req) {
       imageUrl: imageData.url,
       imagePublicId: imageData.publicId,
 
-      // Shop identity proof.
       shopIdentityProofUrl: proofData.url,
       shopIdentityProofPublicId: proofData.publicId,
       shopIdentityProofType: proofFile.type,
@@ -630,6 +627,7 @@ export async function POST(req) {
         category,
         categoryName: categoryConfig.title,
         imageUrl: imageData.url,
+        proofUrl: proofData.url,
         shopIdentityProofUrl: proofData.url,
         nextRoute: "/owner/dashboard",
       },
@@ -638,7 +636,6 @@ export async function POST(req) {
   } catch (error) {
     console.error("Create business error:", error);
 
-    // Roll back business if it was already inserted.
     if (db && businessCollection && businessId) {
       try {
         await db.collection(businessCollection).deleteOne({
@@ -663,7 +660,6 @@ export async function POST(req) {
       }
     }
 
-    // Remove all uploaded Cloudinary assets after failure.
     await cleanupCloudinaryUploads(uploadedAssets);
 
     return NextResponse.json(
@@ -739,6 +735,13 @@ export async function GET() {
           return null;
         }
 
+        if (
+          !(reference.businessId instanceof ObjectId) &&
+          !ObjectId.isValid(reference.businessId)
+        ) {
+          return null;
+        }
+
         const businessObjectId =
           reference.businessId instanceof ObjectId
             ? reference.businessId
@@ -761,8 +764,7 @@ export async function GET() {
           ...businessData,
           _id: _id.toString(),
           collection: collectionName,
-          businessName:
-            business.businessName || business.name || "",
+          businessName: business.businessName || business.name || "",
         };
       })
     );

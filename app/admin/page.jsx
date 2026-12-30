@@ -1,4 +1,3 @@
-
 import { Suspense } from "react";
 import Link from "next/link";
 import { cacheLife, cacheTag } from "next/cache";
@@ -23,6 +22,8 @@ import {
   ShieldCheck,
   RefreshCw,
 } from "lucide-react";
+
+export const instant = false;
 
 // ============================================
 // CACHE CONFIGURATION
