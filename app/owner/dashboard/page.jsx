@@ -30,6 +30,7 @@ import {
   User,
 } from "lucide-react";
 import EnableNotifications from "@/components/EnableNotification";
+import GoUpButton from "@/components/goToUpButton";
 
 const CATEGORY_INFO = {
   clinic: {
@@ -1011,6 +1012,7 @@ export default function OwnerDashboard() {
       </main>
 
       <EnableNotifications />
+      <GoUpButton/>
     </div>
   );
 }

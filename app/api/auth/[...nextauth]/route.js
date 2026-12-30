@@ -56,10 +56,6 @@ function getRequestedLoginRole(cookieStore) {
   return "";
 }
 
-// ==========================================
-// ACCOUNT COLLECTION
-// ==========================================
-
 function getRoleCollection(role) {
   const collectionMap = {
     owner: "owners",
@@ -69,10 +65,6 @@ function getRoleCollection(role) {
 
   return collectionMap[normalizeRole(role)] || null;
 }
-
-// ==========================================
-// ACCOUNT STATUS
-// ==========================================
 
 function isOwnerActive(owner) {
   if (!owner || owner.isVerified !== true) return false;
@@ -91,93 +83,47 @@ function isActiveAccount(account) {
   );
 }
 
-// ==========================================
-// NOTIFICATION STATUS
-// ==========================================
-
-async function getNotificationStatus(userId, role, email) {
+async function getAdminNotificationStatus(email) {
   try {
+    const normalizedUserEmail = normalizeEmail(email);
+    if (!normalizedUserEmail) {
+      return {
+        webPushEnabled: false,
+        expoPushEnabled: false,
+      };
+    }
+
     const client = await clientPromise;
     const db = client.db(DATABASE_NAME);
 
-    const normalizedRole = normalizeRole(role);
-    const normalizedUserId = String(userId || "").trim();
-    const normalizedUserEmail = normalizeEmail(email);
-
-    if (normalizedRole === "admin") {
-      if (!normalizedUserEmail) {
-        return {
-          webPushEnabled: false,
-          expoPushEnabled: false,
-        };
-      }
-
-      const admin = await db.collection("adminNotifications").findOne(
-        { email: normalizedUserEmail },
-        {
-          projection: {
-            webPushEnabled: 1,
-            expoPushEnabled: 1,
-            webPushSubscription: 1,
-            expoPushToken: 1,
-          },
-        }
-      );
-
-      return {
-        webPushEnabled:
-          admin?.webPushEnabled === true &&
-          Boolean(admin?.webPushSubscription?.endpoint),
-
-        expoPushEnabled:
-          admin?.expoPushEnabled === true &&
-          Boolean(admin?.expoPushToken),
-      };
-    }
-
-    const collectionName = getRoleCollection(normalizedRole);
-
-    if (!collectionName || !normalizedUserId) {
-      return {
-        webPushEnabled: false,
-        expoPushEnabled: false,
-      };
-    }
-
-    if (!ObjectId.isValid(normalizedUserId)) {
-      return {
-        webPushEnabled: false,
-        expoPushEnabled: false,
-      };
-    }
-
-    const account = await db.collection(collectionName).findOne(
-      { _id: new ObjectId(normalizedUserId) },
+    const admin = await db.collection("adminNotifications").findOne(
+      { email: normalizedUserEmail },
       {
         projection: {
           webPushEnabled: 1,
           expoPushEnabled: 1,
+          webPushSubscription: 1,
+          expoPushToken: 1,
         },
       }
     );
 
     return {
-      webPushEnabled: account?.webPushEnabled === true,
-      expoPushEnabled: account?.expoPushEnabled === true,
+      webPushEnabled:
+        admin?.webPushEnabled === true &&
+        Boolean(admin?.webPushSubscription?.endpoint),
+      expoPushEnabled:
+        admin?.expoPushEnabled === true &&
+        Boolean(admin?.expoPushToken),
     };
   } catch (error) {
-    console.error("Get notification status error:", error);
-
+    console.error("Get admin notification status error:", error);
     return {
       webPushEnabled: false,
       expoPushEnabled: false,
     };
   }
 }
-
-// ==========================================
-// TEAM LOGIN HELPERS
-// ==========================================
 
 function getTeamConditions(identifier) {
   const value = String(identifier || "").trim();
@@ -268,10 +214,6 @@ async function findTeamMemberByEmail(db, email, role) {
   );
 }
 
-// ==========================================
-// PASSWORD VALIDATION
-// ==========================================
-
 async function verifyPassword(password, storedPassword) {
   if (
     typeof password !== "string" ||
@@ -287,10 +229,6 @@ async function verifyPassword(password, storedPassword) {
 
   return password === storedPassword;
 }
-
-// ==========================================
-// AUTH OPTIONS
-// ==========================================
 
 export const authOptions = {
   providers: [
@@ -623,6 +561,8 @@ export const authOptions = {
         token.phone = user.phone || user.mobile || "";
         token.isConfigured = user.isConfigured ?? false;
         token.accountSuspended = false;
+        token.webPushEnabled = false;
+        token.expoPushEnabled = false;
       }
 
       const role = normalizeRole(token.role);
@@ -634,6 +574,8 @@ export const authOptions = {
 
           if (!ObjectId.isValid(userId) || !collectionName) {
             token.accountSuspended = true;
+            token.webPushEnabled = false;
+            token.expoPushEnabled = false;
           } else {
             const client = await clientPromise;
             const db = client.db(DATABASE_NAME);
@@ -645,6 +587,8 @@ export const authOptions = {
                   isActive: 1,
                   status: 1,
                   isVerified: 1,
+                  webPushEnabled: 1,
+                  expoPushEnabled: 1,
                 },
               }
             );
@@ -655,17 +599,15 @@ export const authOptions = {
                 : isActiveAccount(account);
 
             token.accountSuspended = !active;
+            token.webPushEnabled = account?.webPushEnabled === true;
+            token.expoPushEnabled = account?.expoPushEnabled === true;
           }
         } catch (error) {
           console.error("Account session validation error:", error);
           token.accountSuspended = true;
         }
-      }
-
-      if (user || trigger === "update") {
-        const notificationStatus = await getNotificationStatus(
-          token.id,
-          token.role,
+      } else if (role === "admin" && (user || trigger === "update")) {
+        const notificationStatus = await getAdminNotificationStatus(
           token.email
         );
 
