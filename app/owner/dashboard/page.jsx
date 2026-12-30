@@ -377,22 +377,7 @@ export default function OwnerDashboard() {
           {/* ACTIONS */}
           <div className="flex shrink-0 items-center gap-2 sm:gap-5">
 
-            {/* TEAM MEMBERS */}
-            <button
-              type="button"
-              onClick={() => router.push("/owner/team-members")}
-              title="Team Members"
-              aria-label="Team Members"
-              className="group inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 text-sm font-semibold text-white shadow-md shadow-indigo-500/15 transition-all duration-200 hover:-translate-y-0.5 hover:from-indigo-700 hover:to-violet-700 hover:shadow-lg hover:shadow-indigo-500/25 active:translate-y-0 active:scale-[0.97] sm:px-4"
-            >
-              <Network
-                size={17}
-                className="transition-transform duration-300 group-hover:scale-110"
-              />
-              <span className="hidden sm:inline">
-                Team Members
-              </span>
-            </button>
+          
 
             {/* ACCOUNT MENU */}
             <div className="relative">
@@ -502,6 +487,29 @@ export default function OwnerDashboard() {
                     </p>
                   </div>
 
+                  {/* TEAM MEMBERS */}
+<button
+  type="button"
+  onClick={() => {
+    setProfileOpen(false);
+    router.push("/owner/team-members");
+  }}
+  className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm  text-slate-700 transition-all duration-200 hover:bg-purple-200 "
+>
+  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-slate-600 shadow-sm shadow-slate-500/20 transition-transform  ">
+    <Network size={17} />
+  </span>
+
+  <span className="flex-1 text-left">
+    Team Members
+  </span>
+
+  <ChevronDown
+    size={15}
+    className="-rotate-90 text-indigo-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-slate-700"
+  />
+</button>
+
                   {/* PROFILE */}
                   <button
                     type="button"
@@ -509,9 +517,9 @@ export default function OwnerDashboard() {
                       setProfileOpen(false);
                       router.push("/owner/edit");
                     }}
-                    className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-indigo-50 hover:text-indigo-700 active:scale-[0.98]"
+                    className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-indigo-200 hover:text-slate-700 active:scale-[0.98]"
                   >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 transition-colors group-hover:bg-indigo-100">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-slate-600 transition-colors group-hover:bg-indigo-100 shadow-sm shadow-slate-500/20 ">
                       <User size={17} />
                     </span>
 
@@ -521,7 +529,7 @@ export default function OwnerDashboard() {
 
                     <ChevronDown
                       size={15}
-                      className="-rotate-90 text-slate-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-indigo-500"
+                      className="-rotate-90 text-slate-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-slate-700"
                     />
                   </button>
 
@@ -534,7 +542,7 @@ export default function OwnerDashboard() {
                     }}
                     className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-slate-100 hover:text-slate-900 active:scale-[0.98]"
                   >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition-colors group-hover:bg-slate-200">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition-colors group-hover:bg-slate-200 shadow-sm shadow-slate-500/20   ">
                       <LogIn size={17} />
                     </span>
 
