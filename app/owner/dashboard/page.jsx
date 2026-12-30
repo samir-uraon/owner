@@ -341,246 +341,242 @@ export default function OwnerDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-[#f7f8fc] text-slate-900">
 
-      {/* HEADER */}
-      <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/90 shadow-[0_2px_15px_rgba(15,23,42,0.03)] backdrop-blur-xl">
-        <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-2 px-4 sm:h-[70px] sm:gap-4 sm:px-6 lg:px-8">
+<div className="min-h-screen overflow-x-hidden bg-[#f7f8fc] text-slate-900">
 
-          {/* LOGO */}
+  {/* HEADER */}
+  <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 shadow-sm backdrop-blur-xl">
+    <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-2 px-3 sm:h-[70px] sm:gap-4 sm:px-6 lg:px-8">
+
+      {/* LOGO */}
+      <button
+        type="button"
+        onClick={() => router.push("/owner/dashboard")}
+        className="group flex min-w-0 flex-1 items-center gap-2 sm:flex-initial sm:gap-2.5"
+        aria-label="Zeriy dashboard"
+      >
+        <Image
+          src="/logo.png"
+          alt="Zeriy"
+          width={40}
+          height={40}
+          priority
+          className="h-9 w-9 shrink-0 rounded-lg object-contain transition-transform duration-300 group-hover:scale-105 sm:h-11 sm:w-11"
+        />
+
+        <div className="min-w-0 text-left">
+          <h1 className="truncate bg-gradient-to-r from-[#102687] via-[#12266b] to-[#2563EB] bg-clip-text text-[19px] font-black leading-tight tracking-[-0.7px] text-transparent sm:text-2xl">
+            Zeriy Owner
+          </h1>
+
+          <p className="text-[9px] tracking-[0.08em] text-slate-400   sm:text-[10px]">
+            Made Simpler & Much Faster
+          </p>
+        </div>
+      </button>
+
+      {/* ACTIONS */}
+      <div className="flex shrink-0 items-center gap-2 sm:gap-4">
+
+        {/* ACCOUNT MENU */}
+        <div className="relative">
+
+          {/* PROFILE TRIGGER */}
           <button
             type="button"
-            onClick={() => router.push("/owner/dashboard")}
-            className="group flex min-w-0 shrink items-center gap-2 sm:gap-2.5"
-            aria-label="Zeriy dashboard"
+            onClick={() => setProfileOpen((prev) => !prev)}
+            className={`group flex h-10 items-center gap-2 rounded-full border p-1 pr-2 sm:h-11 sm:pr-3 ${
+              profileOpen
+                ? "border-indigo-300 bg-indigo-50 shadow-sm"
+                : "border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50"
+            } transition-all duration-200`}
+            aria-expanded={profileOpen}
+            aria-haspopup="true"
+            aria-label="Open account menu"
           >
-            <Image
-              src="/logo.png"
-              alt="Zeriy"
-              width={35}
-              height={35}
-              priority
-              className="h-11 w-11 shrink-0 rounded-lg object-contain transition-transform duration-300 group-hover:scale-105 sm:h-11 sm:w-11 sm:rounded-xl"
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 p-[1.5px] sm:h-9 sm:w-9">
+              <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-gray-100 text-xs font-bold text-indigo-600">
+                {session?.user?.image ? (
+                  <img
+                    src={session.user.image}
+                    alt={userName || "Profile"}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  initials
+                )}
+              </span>
+            </span>
+
+            <span className="hidden max-w-[100px] truncate text-xs font-semibold text-slate-700 sm:block">
+              {userName || "My Account"}
+            </span>
+
+            <ChevronDown
+              size={15}
+              className={`text-slate-500 transition-transform duration-200 ${
+                profileOpen ? "rotate-180 text-indigo-600" : ""
+              }`}
             />
-
-            <div className="min-w-0 text-left">
-              <h1 className="bg-gradient-to-r from-[#102687] via-[#12266b] to-[#2563EB] bg-clip-text text-[21px] font-black leading-tight tracking-[-0.8px] text-transparent sm:text-2xl">
-                Zeriy Owner
-              </h1>
-
-              <p className="text-[9px] tracking-[0.08em] text-slate-400">
-                Made Simpler & Much Faster
-              </p>
-            </div>
           </button>
 
-          {/* ACTIONS */}
-          <div className="flex shrink-0 items-center gap-2 sm:gap-5">
+          {/* DROPDOWN */}
+          {profileOpen && (
+            <div className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[21rem] overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl shadow-slate-900/15 animate-in fade-in slide-in-from-top-2 duration-200 sm:mt-3">
 
-          
+              {/* USER INFORMATION */}
+              <div className="relative overflow-hidden rounded-xl border border-indigo-100/70 bg-gradient-to-br from-indigo-50 via-white to-violet-50 p-3 sm:p-4">
 
-            {/* ACCOUNT MENU */}
-            <div className="relative">
+                <div className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-indigo-200/30 blur-2xl" />
 
-              {/* PROFILE TRIGGER */}
+                <div className="relative flex min-w-0 items-center gap-3">
+
+                  {/* AVATAR */}
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-500 to-blue-500 p-[2px] shadow-md shadow-indigo-500/20 sm:h-12 sm:w-12">
+                    <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-sm font-bold text-indigo-600">
+                      {session?.user?.image ? (
+                        <img
+                          src={session.user.image}
+                          alt={userName || "Profile"}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        initials
+                      )}
+                    </div>
+                  </div>
+
+                  {/* USER DETAILS */}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-slate-900">
+                      {userName || "Business Owner"}
+                    </p>
+
+                    <p className="mt-1 truncate text-xs text-slate-500">
+                      {session?.user?.email || "No email available"}
+                    </p>
+
+                    <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      Business Owner
+                    </span>
+                  </div>
+                </div>
+
+                {/* PHONE */}
+                <div className="relative mt-3 flex min-w-0 items-center gap-2 border-t border-indigo-100 pt-3">
+                  <Phone size={13} className="shrink-0 text-indigo-500" />
+                  <p className="truncate text-xs font-medium text-slate-600">
+                    {session?.user?.phone ||
+                      session?.user?.mobile ||
+                      "No mobile number"}
+                  </p>
+                </div>
+              </div>
+
+              {/* MENU LABEL */}
+              <div className="px-3 pb-1 pt-3">
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
+                  Account
+                </p>
+              </div>
+
+              {/* TEAM MEMBERS */}
               <button
                 type="button"
-                onClick={() =>
-                  setProfileOpen((previous) => !previous)
-                }
-                className={`group flex h-10 items-center gap-2 rounded-full border p-1 pr-2.5 transition-all duration-200 ${
-                  profileOpen
-                    ? "border-indigo-300 bg-indigo-50 shadow-sm"
-                    : "border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50"
-                }`}
-                aria-expanded={profileOpen}
-                aria-haspopup="true"
-                aria-label="Open account menu"
+                onClick={() => {
+                  setProfileOpen(false);
+                  router.push("/owner/team-members");
+                }}
+                className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-indigo-50 hover:text-indigo-700 active:scale-[0.98]"
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 p-[1px]">
-                  <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-gray-200 text-xs font-bold text-indigo-600">
-                    {session?.user?.image ? (
-                      <img
-                        src={session.user.image}
-                        alt={userName || "Profile"}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      initials
-                    )}
-                  </span>
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 transition-colors group-hover:bg-indigo-100">
+                  <Network size={17} />
                 </span>
+
+                <span className="flex-1 text-left">Team Members</span>
 
                 <ChevronDown
                   size={15}
-                  className={`text-slate-500 transition-transform duration-200 ${
-                    profileOpen
-                      ? "rotate-180 text-indigo-600"
-                      : ""
-                  }`}
+                  className="-rotate-90 shrink-0 text-slate-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-indigo-500"
                 />
               </button>
 
-              {/* DROPDOWN */}
-              {profileOpen && (
-                <div className="absolute right-0 top-full z-50 mt-3 w-[min(20rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl shadow-slate-900/10 animate-in fade-in slide-in-from-top-2 duration-200">
+              {/* MY PROFILE */}
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileOpen(false);
+                  router.push("/owner/edit");
+                }}
+                className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-indigo-50 hover:text-indigo-700 active:scale-[0.98]"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-600 transition-colors group-hover:bg-violet-100">
+                  <User size={17} />
+                </span>
 
-                  {/* USER INFORMATION */}
-                  <div className="relative overflow-hidden rounded-xl border border-indigo-100/70 bg-gradient-to-br from-indigo-50 via-white to-violet-50 p-4">
+                <span className="flex-1 text-left">My Profile</span>
 
-                    <div className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-indigo-200/30 blur-2xl" />
+                <ChevronDown
+                  size={15}
+                  className="-rotate-90 shrink-0 text-slate-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-indigo-500"
+                />
+              </button>
 
-                    <div className="relative flex items-center gap-3">
+              {/* SIGN IN */}
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileOpen(false);
+                  router.push("/signin");
+                }}
+                className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-slate-100 hover:text-slate-900 active:scale-[0.98]"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition-colors group-hover:bg-slate-200">
+                  <LogIn size={17} />
+                </span>
 
-                      {/* AVATAR */}
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-500 to-blue-500 p-[2px] shadow-md shadow-indigo-500/20">
-                        <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-sm font-bold text-indigo-600">
-                          {session?.user?.image ? (
-                            <img
-                              src={session.user.image}
-                              alt={userName || "Profile"}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            initials
-                          )}
-                        </div>
-                      </div>
+                <span className="flex-1 text-left">Sign in</span>
+              </button>
 
-                      {/* NAME AND EMAIL */}
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold text-slate-900">
-                          {userName}
-                        </p>
+              <div className="mx-2 my-2 border-t border-slate-100" />
 
-                        <p className="mt-1 truncate text-xs text-slate-500">
-                          {session?.user?.email || "No email available"}
-                        </p>
+              {/* SIGN OUT */}
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={loggingOut}
+                className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold text-red-600 transition-all duration-200 hover:bg-red-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-500 transition-colors group-hover:bg-red-100">
+                  {loggingOut ? (
+                    <LoaderCircle size={17} className="animate-spin" />
+                  ) : (
+                    <LogOut size={17} />
+                  )}
+                </span>
 
-                        <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                          Business Owner
-                        </span>
-                      </div>
-                    </div>
+                <span className="flex-1 text-left">
+                  {loggingOut ? "Signing out..." : "Sign out"}
+                </span>
+              </button>
 
-                    {/* PHONE */}
-                    <div className="relative mt-3 flex items-center gap-2 border-t border-indigo-100 pt-3">
-                      <Phone
-                        size={13}
-                        className="shrink-0 text-indigo-500"
-                      />
-                      <p className="truncate text-xs font-medium text-slate-600">
-                        {session?.user?.phone ||
-                          session?.user?.mobile ||
-                          "No mobile number"}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* MENU LABEL */}
-                  <div className="px-3 pb-1 pt-3">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
-                      Account
-                    </p>
-                  </div>
-
-                  {/* TEAM MEMBERS */}
-<button
-  type="button"
-  onClick={() => {
-    setProfileOpen(false);
-    router.push("/owner/team-members");
-  }}
-  className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm  text-slate-700 transition-all duration-200 hover:bg-purple-200 "
->
-  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-slate-600 shadow-sm shadow-slate-500/20 transition-transform  ">
-    <Network size={17} />
-  </span>
-
-  <span className="flex-1 text-left">
-    Team Members
-  </span>
-
-  <ChevronDown
-    size={15}
-    className="-rotate-90 text-indigo-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-slate-700"
-  />
-</button>
-
-                  {/* PROFILE */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      router.push("/owner/edit");
-                    }}
-                    className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-indigo-200 hover:text-slate-700 active:scale-[0.98]"
-                  >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-slate-600 transition-colors group-hover:bg-indigo-100 shadow-sm shadow-slate-500/20 ">
-                      <User size={17} />
-                    </span>
-
-                    <span className="flex-1 text-left">
-                      My Profile
-                    </span>
-
-                    <ChevronDown
-                      size={15}
-                      className="-rotate-90 text-slate-300 transition-transform group-hover:-translate-x-0.5 group-hover:text-slate-700"
-                    />
-                  </button>
-
-                  {/* SIGN IN */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      router.push("/signin");
-                    }}
-                    className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 transition-all duration-200 hover:bg-slate-100 hover:text-slate-900 active:scale-[0.98]"
-                  >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition-colors group-hover:bg-slate-200 shadow-sm shadow-slate-500/20   ">
-                      <LogIn size={17} />
-                    </span>
-
-                    <span className="flex-1 text-left">
-                      Sign in
-                    </span>
-                  </button>
-
-                  <div className="mx-2 my-2 border-t border-slate-100" />
-
-                  {/* SIGN OUT */}
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    disabled={loggingOut}
-                    className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold text-red-600 transition-all duration-200 hover:bg-red-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-50 text-red-500 transition-colors group-hover:bg-red-100">
-                      {loggingOut ? (
-                        <LoaderCircle
-                          size={17}
-                          className="animate-spin"
-                        />
-                      ) : (
-                        <LogOut size={17} />
-                      )}
-                    </span>
-
-                    <span className="flex-1 text-left">
-                      {loggingOut ? "Signing out..." : "Sign out"}
-                    </span>
-                  </button>
-                </div>
-              )}
+              {/* FOOTER */}
+              <div className="mt-2 border-t border-slate-100 px-3 py-2 text-center">
+                <p className="text-[10px] font-medium tracking-wide text-slate-400">
+                  ZERIY · Made Simpler & Much Faster
+                </p>
+              </div>
             </div>
-          </div>
+          )}
         </div>
-      </header>
+      </div>
+    </div>
+  </header>
+ 
+
 
       {/* MAIN */}
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
