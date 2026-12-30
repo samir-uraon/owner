@@ -369,7 +369,7 @@ export default function OwnerDashboard() {
             Zeriy Owner
           </h1>
 
-          <p className="text-[9px] tracking-[0.08em] text-slate-400   sm:text-[10px]">
+          <p className="text-[10px] tracking-[0.08em] text-slate-400   sm:text-[11px]">
             Made Simpler & Much Faster
           </p>
         </div>
@@ -385,7 +385,7 @@ export default function OwnerDashboard() {
           <button
             type="button"
             onClick={() => setProfileOpen((prev) => !prev)}
-            className={`group flex h-10 items-center gap-2 rounded-full border p-1 pr-2 sm:h-11 sm:pr-3 ${
+            className={`group flex h-10 items-center gap-2 rounded-full border p-1 pr-2 shadow-md  sm:h-11 sm:pr-3 ${
               profileOpen
                 ? "border-indigo-300 bg-indigo-50 shadow-sm"
                 : "border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50"
