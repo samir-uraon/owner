@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
@@ -13,7 +12,6 @@ import {
 
 const ALLOWED_ROLES = [
   "owner",
-  "admin",
   "doctor",
   "staff",
   "user",
@@ -59,10 +57,17 @@ function urlBase64ToUint8Array(base64String) {
   );
 }
 
-function isNativeApp() {
-  return Boolean(
-    typeof window !== "undefined" &&
-    window.ReactNativeWebView?.postMessage
+function isIOSDevice() {
+  return (
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+function isInstalledApp() {
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true
   );
 }
 
@@ -81,6 +86,10 @@ function getBrowserError() {
 
   if (!("PushManager" in window)) {
     return "Web Push is not supported.";
+  }
+
+  if (isIOSDevice() && !isInstalledApp()) {
+    return "Add Zeriy to your Home Screen and open it from there.";
   }
 
   return null;
@@ -134,6 +143,9 @@ export default function EnableNotifications({
     update,
   } = useSession();
 
+  const [native, setNative] = useState(false);
+  const [platformReady, setPlatformReady] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [visible, setVisible] = useState(false);
   const [statusChecked, setStatusChecked] = useState(false);
@@ -141,7 +153,10 @@ export default function EnableNotifications({
     useState(false);
   const [message, setMessage] = useState("");
 
-  const native = isNativeApp();
+  useEffect(() => {
+    setNative(Boolean(window.ReactNativeWebView?.postMessage));
+    setPlatformReady(true);
+  }, []);
 
   const role = adminMode
     ? "admin"
@@ -156,10 +171,6 @@ export default function EnableNotifications({
   const allowed = ALLOWED_ROLES.includes(role);
 
   const syncSession = updateSession || update;
-
-  // =====================================
-  // CHECK DATABASE STATUS
-  // =====================================
 
   const checkNotificationStatus = useCallback(async () => {
     try {
@@ -181,7 +192,6 @@ export default function EnableNotifications({
         return false;
       }
 
-      // Verify web browser subscription also exists.
       if (!native) {
         if (
           getBrowserError() ||
@@ -208,12 +218,8 @@ export default function EnableNotifications({
     }
   }, [native]);
 
-  // =====================================
-  // INITIAL CHECK
-  // =====================================
-
   useEffect(() => {
-    if (!authenticated || !allowed) {
+    if (!platformReady || !authenticated || !allowed) {
       setVisible(false);
       setStatusChecked(false);
       return;
@@ -244,18 +250,21 @@ export default function EnableNotifications({
       cancelled = true;
     };
   }, [
+    platformReady,
     authenticated,
     allowed,
     registrationComplete,
     checkNotificationStatus,
   ]);
 
-  // =====================================
-  // UPDATE SESSION
-  // =====================================
-
   const refreshSession = async () => {
     if (adminMode) return;
+
+    const field = native ? "expoPushEnabled" : "webPushEnabled";
+
+    if (session?.user?.[field] === true) {
+      return;
+    }
 
     try {
       await syncSession({ trigger: "update" });
@@ -263,10 +272,6 @@ export default function EnableNotifications({
       console.error("Session refresh error:", error);
     }
   };
-
-  // =====================================
-  // ENABLE NOTIFICATIONS
-  // =====================================
 
   const enableNotifications = async () => {
     try {
@@ -280,7 +285,6 @@ export default function EnableNotifications({
       let endpoint;
       let body;
 
-      // MOBILE PUSH
       if (native) {
         const token = await requestNativePushToken();
 
@@ -290,10 +294,7 @@ export default function EnableNotifications({
 
         endpoint = "/api/notifications/native-subscribe";
         body = { token };
-      }
-
-      // WEB PUSH
-      else {
+      } else {
         const browserError = getBrowserError();
 
         if (browserError) {
@@ -367,7 +368,6 @@ export default function EnableNotifications({
         body = subscription.toJSON();
       }
 
-      // SAVE SUBSCRIPTION
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
@@ -386,13 +386,11 @@ export default function EnableNotifications({
         );
       }
 
-      // SUCCESS
       setRegistrationComplete(true);
       setVisible(false);
       setMessage("");
 
       await refreshSession();
-
     } catch (error) {
       console.error("Enable notifications error:", error);
 
@@ -404,11 +402,7 @@ export default function EnableNotifications({
     }
   };
 
-  // =====================================
-  // RENDER
-  // =====================================
-
-  if (!authenticated || !allowed) {
+  if (!platformReady || !authenticated || !allowed) {
     return null;
   }
 
@@ -429,9 +423,7 @@ export default function EnableNotifications({
           className="fixed left-1/2 top-3 z-[9999] w-[calc(100%-24px)] max-w-sm -translate-x-1/2"
         >
           <div className="relative overflow-hidden rounded-2xl border border-violet-100 bg-white p-4 shadow-xl shadow-violet-900/10">
-
             <div className="flex items-center gap-3">
-
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-600">
                 <Bell size={21} />
               </div>
@@ -455,7 +447,6 @@ export default function EnableNotifications({
               >
                 <X size={16} />
               </button>
-
             </div>
 
             {message && (
@@ -490,7 +481,6 @@ export default function EnableNotifications({
             <p className="mt-2 text-center text-[9px] text-gray-400">
               Manage permissions anytime in your device settings.
             </p>
-
           </div>
         </motion.div>
       )}

@@ -485,7 +485,7 @@ export default function MapPicker({ value, onChange, onClose }) {
           disabled={locating}
           title="My Location"
           aria-label="Go to my current location"
-          className="absolute right-18 top-4 z-[1000] flex h-10 w-10 items-center justify-center rounded-xl border border-gray-200 bg-white text-violet-700 shadow-lg transition hover:bg-violet-50 active:scale-95 disabled:opacity-60"
+          className="absolute right-15 sm:right-18 top-4 z-[1000] flex h-10 w-10 items-center justify-center rounded-xl border border-gray-200 bg-white text-violet-700 shadow-lg transition hover:bg-violet-50 active:scale-95 disabled:opacity-60"
         >
           {locating ? (
             <Loader2 size={19} className="animate-spin" />

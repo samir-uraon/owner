@@ -599,14 +599,17 @@ export const authOptions = {
                 : isActiveAccount(account);
 
             token.accountSuspended = !active;
-            token.webPushEnabled = account?.webPushEnabled === true;
-            token.expoPushEnabled = account?.expoPushEnabled === true;
+
+            if (trigger === "update" && account) {
+              token.webPushEnabled = account.webPushEnabled === true;
+              token.expoPushEnabled = account.expoPushEnabled === true;
+            }
           }
         } catch (error) {
           console.error("Account session validation error:", error);
           token.accountSuspended = true;
         }
-      } else if (role === "admin" && (user || trigger === "update")) {
+      } else if (role === "admin" && trigger === "update") {
         const notificationStatus = await getAdminNotificationStatus(
           token.email
         );

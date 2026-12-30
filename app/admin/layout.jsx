@@ -5,8 +5,7 @@ import { getAdminSession } from "@/lib/admin-auth";
 
 import AdminLogin from "./AdminLogin";
 import AdminDashboardLayout from "./AdminDashboardLayout";
-import EnableNotifications from "@/components/EnableNotification";
-
+ 
 export const instant = false;
 
 // ============================================
@@ -41,12 +40,7 @@ async function AdminAccess({ children }) {
   return (
     <AdminDashboardLayout>
       {/* Admin notifications */}
-      <EnableNotifications
-        adminMode
-        adminEmail={
-          session?.user?.email || session?.email || ""
-        }
-      />
+     
 
       {/* Admin pages */}
       {children}

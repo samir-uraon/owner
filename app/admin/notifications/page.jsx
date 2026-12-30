@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-hot-toast";
 import {
   Bell,
@@ -95,10 +96,6 @@ const ACCOUNT_TYPES = [
     icon: Stethoscope,
   },
 ];
-
-// ============================================
-// NOTIFICATION HELPERS (FROM EnableNotifications)
-// ============================================
 
 function urlBase64ToUint8Array(base64String) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -219,12 +216,11 @@ function StatCard({ label, value, icon: Icon, color }) {
 }
 
 export default function AdminNotificationsPage() {
+  const { data: session, status, update } = useSession();
+
   const [isNativeApp, setIsNativeApp] = useState(false);
   const [platformReady, setPlatformReady] = useState(false);
 
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
-  const [notificationStatusChecked, setNotificationStatusChecked] =
-    useState(false);
   const [notificationLoading, setNotificationLoading] = useState(false);
   const [notificationError, setNotificationError] = useState("");
 
@@ -247,68 +243,18 @@ export default function AdminNotificationsPage() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
-  // ==========================================
-  // HYDRATION-SAFE PLATFORM DETECTION
-  // ==========================================
-
   useEffect(() => {
     setIsNativeApp(Boolean(window.ReactNativeWebView?.postMessage));
     setPlatformReady(true);
   }, []);
 
-  // ==========================================
-  // CHECK SAVED ADMIN NOTIFICATION STATUS (GET)
-  // ==========================================
+  const notificationStatusChecked = platformReady && status !== "loading";
 
-  const checkSavedNotificationStatus = useCallback(async () => {
-    if (!platformReady) return false;
-
-    try {
-      const endpoint = isNativeApp
-        ? "/api/notifications/native-subscribe"
-        : "/api/notifications/subscribe";
-
-      const response = await fetch(endpoint, {
-        method: "GET",
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        return false;
-      }
-
-      const data = await response.json();
-      return data.success === true && data.enabled === true;
-    } catch (err) {
-      console.error("Saved admin notification status error:", err);
-      return false;
-    }
-  }, [isNativeApp, platformReady]);
-
-  useEffect(() => {
-    if (!platformReady) return;
-
-    let cancelled = false;
-
-    async function checkStatus() {
-      const saved = await checkSavedNotificationStatus();
-      if (cancelled) return;
-
-      setNotificationsEnabled(saved);
-      setNotificationStatusChecked(true);
-    }
-
-    checkStatus();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [platformReady, checkSavedNotificationStatus]);
-
-  // ==========================================
-  // TOGGLE ADMIN DEVICE PUSH NOTIFICATIONS
-  // ==========================================
+  const notificationsEnabled = notificationStatusChecked
+    ? isNativeApp
+      ? session?.user?.expoPushEnabled === true
+      : session?.user?.webPushEnabled === true
+    : false;
 
   async function handleToggleNotifications() {
     if (!notificationStatusChecked || notificationLoading) return;
@@ -316,7 +262,6 @@ export default function AdminNotificationsPage() {
     setNotificationLoading(true);
     setNotificationError("");
 
-    // DISABLE FLOW (DELETE)
     if (notificationsEnabled) {
       try {
         if (isNativeApp) {
@@ -338,9 +283,8 @@ export default function AdminNotificationsPage() {
             );
           }
 
-          setNotificationsEnabled(Boolean(data.enabled));
+          await update({ trigger: "update" });
         } else {
-          // 1. Update database first
           const response = await fetch("/api/notifications/subscribe", {
             method: "DELETE",
             credentials: "same-origin",
@@ -354,7 +298,6 @@ export default function AdminNotificationsPage() {
             );
           }
 
-          // 2. Then unsubscribe browser PushManager
           if ("serviceWorker" in navigator) {
             const registration =
               await navigator.serviceWorker.getRegistration("/");
@@ -365,7 +308,7 @@ export default function AdminNotificationsPage() {
             }
           }
 
-          setNotificationsEnabled(false);
+          await update({ trigger: "update" });
         }
 
         toast("Push notifications disabled on this device.", { icon: "🔕" });
@@ -380,9 +323,7 @@ export default function AdminNotificationsPage() {
       return;
     }
 
-    // ENABLE FLOW (POST)
     try {
-      // EXPO MOBILE PUSH
       if (isNativeApp) {
         const token = await requestNativePushToken();
 
@@ -406,12 +347,11 @@ export default function AdminNotificationsPage() {
           );
         }
 
-        setNotificationsEnabled(true);
+        await update({ trigger: "update" });
         toast.success("Mobile notifications enabled.");
         return;
       }
 
-      // WEB PUSH
       const unsupported = getBrowserSupport();
       if (unsupported) {
         throw new Error(unsupported);
@@ -476,7 +416,7 @@ export default function AdminNotificationsPage() {
         throw new Error(data.message || "Unable to save push subscription.");
       }
 
-      setNotificationsEnabled(true);
+      await update({ trigger: "update" });
       toast.success(
         data.message || "Admin notifications enabled successfully."
       );
@@ -489,10 +429,6 @@ export default function AdminNotificationsPage() {
       setNotificationLoading(false);
     }
   }
-
-  // ==========================================
-  // FETCH NOTIFICATION HISTORY
-  // ==========================================
 
   const fetchHistory = useCallback(async (currentPage = 1) => {
     try {
@@ -527,18 +463,10 @@ export default function AdminNotificationsPage() {
     fetchHistory(page);
   }, [fetchHistory, page]);
 
-  // ==========================================
-  // CLEAR FEEDBACK
-  // ==========================================
-
   function clearFeedback() {
     setError("");
     setResult(null);
   }
-
-  // ==========================================
-  // AUDIENCE TEXT
-  // ==========================================
 
   function getAudienceText() {
     if (target === "individual") {
@@ -560,10 +488,6 @@ export default function AdminNotificationsPage() {
 
     return "the selected audience";
   }
-
-  // ==========================================
-  // SEND NOTIFICATION
-  // ==========================================
 
   async function handleSend(event) {
     event.preventDefault();
@@ -634,10 +558,6 @@ export default function AdminNotificationsPage() {
         );
       }
 
-      // ======================================
-      // SUCCESS
-      // ======================================
-
       setResult({
         ...EMPTY_RESULT,
         ...(data.result || {}),
@@ -649,7 +569,6 @@ export default function AdminNotificationsPage() {
       setBody("");
       setRecipientId("");
 
-      // Refresh notification history.
       setPage(1);
       await fetchHistory(1);
     } catch (err) {
@@ -659,14 +578,8 @@ export default function AdminNotificationsPage() {
     }
   }
 
-  // ==========================================
-  // RENDER
-  // ==========================================
-
   return (
     <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-      {/* HEADER */}
-
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
           <div
@@ -697,42 +610,39 @@ export default function AdminNotificationsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {/* ADMIN DEVICE ENABLE / DISABLE TOGGLE */}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={notificationsEnabled}
-            aria-label={
-              notificationsEnabled
-                ? "Disable admin push notifications"
-                : "Enable admin push notifications"
-            }
-            disabled={!notificationStatusChecked || notificationLoading}
-            onClick={handleToggleNotifications}
-            className="inline-flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <span className="text-gray-700">
-              {notificationLoading
-                ? notificationsEnabled
-                  ? "Disabling..."
-                  : "Enabling..."
-                : notificationsEnabled
-                  ? "Enabled"
-                  : "Disabled"}
-            </span>
+    <div className="inline-flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 shadow-sm">
+  <span className="text-gray-700">
+    {notificationLoading
+      ? notificationsEnabled
+        ? "Disabling..."
+        : "Enabling..."
+      : notificationsEnabled
+        ? "Enabled"
+        : "Disabled"}
+  </span>
 
-            <span
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
-                notificationsEnabled ? "bg-violet-600" : "bg-gray-300"
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
-                  notificationsEnabled ? "translate-x-6" : "translate-x-1"
-                }`}
-              />
-            </span>
-          </button>
+  <button
+    type="button"
+    role="switch"
+    aria-checked={notificationsEnabled}
+    aria-label={
+      notificationsEnabled
+        ? "Disable admin push notifications"
+        : "Enable admin push notifications"
+    }
+    disabled={!notificationStatusChecked || notificationLoading}
+    onClick={handleToggleNotifications}
+    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-0 p-0 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+      notificationsEnabled ? "bg-violet-600" : "bg-gray-300"
+    }`}
+  >
+    <span
+      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+        notificationsEnabled ? "translate-x-6" : "translate-x-1"
+      }`}
+    />
+  </button>
+</div>
 
           <button
             type="button"
@@ -749,8 +659,6 @@ export default function AdminNotificationsPage() {
         </div>
       </div>
 
-      {/* NOTIFICATION TOGGLE ERROR */}
-
       {notificationError && (
         <div
           role="alert"
@@ -761,11 +669,7 @@ export default function AdminNotificationsPage() {
         </div>
       )}
 
-      {/* MAIN CONTENT */}
-
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.2fr_0.8fr]">
-        {/* CREATE NOTIFICATION */}
-
         <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:p-6">
           <div className="mb-5">
             <h2 className="text-lg font-bold text-gray-900">
@@ -779,8 +683,6 @@ export default function AdminNotificationsPage() {
 
           <form onSubmit={handleSend} className="space-y-5">
             <fieldset disabled={sending} className="space-y-5">
-              {/* TITLE */}
-
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <label
@@ -807,8 +709,6 @@ export default function AdminNotificationsPage() {
                 />
               </div>
 
-              {/* MESSAGE */}
-
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <label
@@ -834,8 +734,6 @@ export default function AdminNotificationsPage() {
                   className="w-full resize-y rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm outline-none transition focus:border-violet-400 focus:bg-white focus:ring-2 focus:ring-violet-100 disabled:cursor-not-allowed"
                 />
               </div>
-
-              {/* AUDIENCE */}
 
               <div>
                 <p className="mb-3 text-sm font-semibold text-gray-700">
@@ -895,8 +793,6 @@ export default function AdminNotificationsPage() {
                   })}
                 </div>
               </div>
-
-              {/* INDIVIDUAL ACCOUNT (BY MONGO ID) */}
 
               {target === "individual" && (
                 <div className="space-y-4 rounded-xl border border-violet-200 bg-violet-50 p-4">
@@ -966,16 +862,12 @@ export default function AdminNotificationsPage() {
                 </div>
               )}
 
-              {/* ERROR */}
-
               {error && (
                 <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
                   <AlertCircle size={17} className="mt-0.5 shrink-0" />
                   <span>{error}</span>
                 </div>
               )}
-
-              {/* RESULT STATS */}
 
               {result && (
                 <>
@@ -1025,8 +917,6 @@ export default function AdminNotificationsPage() {
                 </>
               )}
 
-              {/* SEND BUTTON */}
-
               <button
                 type="submit"
                 disabled={
@@ -1058,8 +948,6 @@ export default function AdminNotificationsPage() {
             </fieldset>
           </form>
         </section>
-
-        {/* PREVIEW */}
 
         <section className="h-fit rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:p-6">
           <div className="mb-5 flex items-center gap-2">
@@ -1109,8 +997,6 @@ export default function AdminNotificationsPage() {
           </div>
         </section>
       </div>
-
-      {/* NOTIFICATION HISTORY */}
 
       <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         <div className="flex items-center gap-2 border-b border-gray-100 p-5">
@@ -1192,8 +1078,6 @@ export default function AdminNotificationsPage() {
             ))}
           </div>
         )}
-
-        {/* PAGINATION */}
 
         <div className="flex items-center justify-between border-t border-gray-100 px-5 py-4">
           <span className="text-xs text-gray-500">
