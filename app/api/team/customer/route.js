@@ -16,9 +16,12 @@ const CATEGORY_COLLECTION_MAP = {
   saloons: "saloons",
   parlour: "parlour",
   "beauty parlour": "parlour",
+  "beauty-parlour": "parlour",
+  "beauty-parlor": "parlour",
   parlor: "parlour",
   diagnostic: "diagnostic",
   diagnostics: "diagnostic",
+  "diagnostic-centre": "diagnostic",
 };
 
 function getBusinessCollectionName(category) {
@@ -170,8 +173,6 @@ async function normalizeBooking(db, booking) {
     ownerEmail: booking.ownerEmail || "",
     ownerPhone: booking.ownerPhone || "",
 
-    businessId: booking.businessId ? String(booking.businessId) : "",
-    businessName: booking.businessName || "",
     address: booking.address || "",
     city: booking.city || "",
     pincode: booking.pincode || "",
@@ -180,6 +181,8 @@ async function normalizeBooking(db, booking) {
 
     clinicId: booking.clinicId ? String(booking.clinicId) : "",
     clinicName: booking.clinicName || "",
+    storeId: booking.storeId ? String(booking.storeId) : "",
+    storeName: booking.storeName || "",
 
     doctorId: booking.doctorId ? String(booking.doctorId) : "",
     doctorName: booking.doctorName || "",
@@ -385,6 +388,8 @@ export async function POST(request) {
     if (context.response) return context.response;
 
     const { session, role, userId, db } = context;
+    const isDoctor = role === "doctor";
+    const entityLabel = isDoctor ? "Patient" : "Customer";
 
     // 1. Validate JSON body
     let body;
@@ -413,15 +418,15 @@ export async function POST(request) {
 
     const customerName = String(
       customerInput.name || body.customerName || body.patientName || body.name || ""
-    );
+    ).trim();
 
     const rawPhone = String(
       customerInput.phone || body.customerPhone || body.phone || body.patientPhone || ""
-    );
+    ).trim();
 
     const gender = String(
       customerInput.gender || body.customerGender || body.gender || ""
-    );
+    ).trim();
 
     const rawAge =
       customerInput.age !== undefined && customerInput.age !== null && customerInput.age !== ""
@@ -434,18 +439,18 @@ export async function POST(request) {
 
     // Name validation
     if (!customerName) {
-      return json({ error: "Patient name is required" }, 400);
+      return json({ error: `${entityLabel} name is required` }, 400);
     }
     if (customerName.length < 2 || customerName.length > 100) {
-      return json({ error: "Patient name must contain 2 to 100 characters" }, 400);
+      return json({ error: `${entityLabel} name must contain 2 to 100 characters` }, 400);
     }
     if (!/^[\p{L}\p{M}\s.'-]+$/u.test(customerName)) {
-      return json({ error: "Patient name contains invalid characters" }, 400);
+      return json({ error: `${entityLabel} name contains invalid characters` }, 400);
     }
 
     // 3. Indian mobile validation
     if (!rawPhone) {
-      return json({ error: "Patient mobile number is required" }, 400);
+      return json({ error: `${entityLabel} mobile number is required` }, 400);
     }
     if (!/^[+\d\s()-]+$/.test(rawPhone)) {
       return json({ error: "Invalid mobile number format" }, 400);
@@ -467,16 +472,19 @@ export async function POST(request) {
 
     // 4. Age validation
     if (rawAge === undefined || rawAge === null || String(rawAge) === "") {
-      return json({ error: "Patient age is required" }, 400);
+      return json({ error: `${entityLabel} age is required` }, 400);
     }
     const customerAge = Number(rawAge);
     if (!Number.isInteger(customerAge) || customerAge < 0 || customerAge > 130) {
-      return json({ error: "Patient age must be a whole number between 0 and 130" }, 400);
+      return json(
+        { error: `${entityLabel} age must be a whole number between 0 and 130` },
+        400
+      );
     }
 
     // 5. Gender validation
     if (!["Male", "Female", "Other"].includes(gender)) {
-      return json({ error: "Select a valid patient gender" }, 400);
+      return json({ error: `Select a valid ${entityLabel.toLowerCase()} gender` }, 400);
     }
 
     // 6. Date validation
@@ -498,7 +506,7 @@ export async function POST(request) {
     const isEmergency = priority === "emergency";
 
     // 8. Service validation
-    const serviceName = String(body.serviceName || body.service || "");
+    const serviceName = String(body.serviceName || body.service || "").trim();
     if (!serviceName) {
       return json({ error: "Appointment service is required" }, 400);
     }
@@ -523,10 +531,10 @@ export async function POST(request) {
 
     const time = String(
       body.time ||
-      slotDetails.checkupStartTime ||
-      slotDetails.open ||
-      (typeof body.slot === "string" ? body.slot : "") ||
-      ""
+        slotDetails.checkupStartTime ||
+        slotDetails.open ||
+        (typeof body.slot === "string" ? body.slot : "") ||
+        ""
     );
 
     if (!time) {
@@ -541,116 +549,91 @@ export async function POST(request) {
     const teamProfile = await db.collection("team").findOne(teamFilter);
     if (!teamProfile) {
       return json(
-        { error: `${role === "doctor" ? "Doctor" : "Staff"} profile not found` },
+        { error: `${isDoctor ? "Doctor" : "Staff"} profile not found` },
         404
       );
     }
 
     const actorName = String(
       teamProfile.name ||
-      teamProfile.fullName ||
-      session?.user?.name ||
-      (role === "doctor" ? "Doctor" : "Staff")
+        teamProfile.fullName ||
+        session?.user?.name ||
+        (isDoctor ? "Doctor" : "Staff")
     );
 
-    const actorEmail = String(
-      session?.user?.email || teamProfile.email || ""
-    );
+    const actorEmail = String(session?.user?.email || teamProfile.email || "");
 
-    // 11. Fetch clinic/store & owner details from their respective collections
-    const category = String(teamProfile.category || "clinic").toLowerCase();
+    // 11. Fetch clinic/store & owner details using clinicId (doctor) or storeId (staff)
+    const category = String(teamProfile.category || (isDoctor ? "clinic" : "salon")).toLowerCase();
     const collectionName = getBusinessCollectionName(category);
 
-    const rawClinicId = teamProfile.clinicId || teamProfile.businessId;
+    const rawPlaceId = isDoctor ? teamProfile.clinicId : teamProfile.storeId;
     const rawOwnerId = teamProfile.ownerId;
 
-    const clinicIdStr = rawClinicId ? String(rawClinicId) : "";
+    const placeIdStr = rawPlaceId ? String(rawPlaceId) : "";
     const ownerIdStr = rawOwnerId ? String(rawOwnerId) : "";
 
-    const clinicFilter =
-      clinicIdStr && ObjectId.isValid(clinicIdStr)
-        ? { _id: new ObjectId(clinicIdStr) }
-        : { _id: clinicIdStr };
+    const placeFilter =
+      placeIdStr && ObjectId.isValid(placeIdStr)
+        ? { _id: new ObjectId(placeIdStr) }
+        : { _id: placeIdStr };
 
     const ownerFilter =
       ownerIdStr && ObjectId.isValid(ownerIdStr)
         ? { _id: new ObjectId(ownerIdStr) }
         : { _id: ownerIdStr };
 
-    const [businessDoc, ownerDoc] = await Promise.all([
-      clinicIdStr ? db.collection(collectionName).findOne(clinicFilter) : null,
+    const [placeDoc, ownerDoc] = await Promise.all([
+      placeIdStr ? db.collection(collectionName).findOne(placeFilter) : null,
       ownerIdStr ? db.collection("owners").findOne(ownerFilter) : null,
     ]);
 
-    if (!businessDoc) {
+    if (!placeDoc) {
       return json(
-        { error: `Linked ${category} details not found in "${collectionName}" collection` },
+        {
+          error: `Linked ${category} details not found in "${collectionName}" collection`,
+        },
         404
       );
     }
 
-    const businessId = String(businessDoc._id);
-    const businessName = String(
-      businessDoc.name ||
-      businessDoc.clinicName ||
-      businessDoc.businessName ||
-      businessDoc.storeName ||
-      ""
+    const placeId = String(placeDoc._id);
+    const placeName = String(
+      placeDoc.name ||
+        placeDoc.clinicName ||
+        placeDoc.storeName ||
+        placeDoc.businessName ||
+        ""
     );
 
-    const address = String(businessDoc.address || "");
-    const city = String(businessDoc.city || "");
-    const pincode = String(businessDoc.pincode || "");
+    const address = String(placeDoc.address || "");
+    const city = String(placeDoc.city || "");
+    const pincode = String(placeDoc.pincode || "");
 
     const ownerName = String(
-      ownerDoc?.name || ownerDoc?.ownerName || businessDoc.ownerName || businessName
+      ownerDoc?.name || ownerDoc?.ownerName || placeDoc.ownerName || placeName
     );
-
     const ownerEmail = String(
-      ownerDoc?.email || ownerDoc?.ownerEmail || businessDoc.ownerEmail || ""
+      ownerDoc?.email || ownerDoc?.ownerEmail || placeDoc.ownerEmail || ""
     );
-
     const ownerPhone = String(
-      ownerDoc?.phone || ownerDoc?.ownerPhone || businessDoc.phone || ""
+      ownerDoc?.phone || ownerDoc?.ownerPhone || placeDoc.phone || ""
     );
 
-    // 12. Doctor & Provider info
-    const doctorId =
-      role === "doctor"
-        ? String(userId)
-        : String(teamProfile.doctorId || teamProfile.assignedDoctorId || "");
+    // 12. Provider info (doctorId for doctor, staffId for staff)
+    const assignmentField = isDoctor ? "doctorId" : "staffId";
+    const providerId = String(userId);
+    const providerName = actorName;
 
-    const doctorName =
-      role === "doctor"
-        ? actorName
-        : String(teamProfile.doctorName || "");
-
-    if (!doctorId || !doctorName) {
-      return json(
-        { error: "Doctor information is missing from the team profile" },
-        400
-      );
-    }
-
-    // 13. Calculate fee / amount from team profile
-    const matchedService = Array.isArray(teamProfile.services)
-      ? teamProfile.services.find(
-          (s) => String(s?.name || "").toLowerCase() === serviceName.toLowerCase()
-        )
-      : null;
-
-    const serviceCharge = Number(matchedService?.charge ?? teamProfile.fee ?? 0);
-    const bookingCharge = isEmergency
-      ? Number(teamProfile.emergencyBookingCharge ?? 0)
-      : Number(teamProfile.bookingCharge ?? 0);
+    // 13. Calculate amount from request or default to 0
     const amount = Number(body.amount ?? 0) || 0;
 
     // 14. Sequence & Token calculation
-    const doctorVariants = idVariants(doctorId);
+    const providerVariants = idVariants(providerId);
     const existingBookings = await db
       .collection("bookings")
       .find({
-        doctorId: { $in: doctorVariants },
+        [assignmentField]: { $in: providerVariants },
         ...bookingDateQuery(date),
       })
       .toArray();
@@ -692,21 +675,28 @@ export async function POST(request) {
       ownerEmail,
       ownerPhone,
 
-      businessId,
-      businessName,
       address,
       city,
       pincode,
       category,
       collection: collectionName,
 
-      clinicId: businessId,
-      clinicName: businessName,
+      ...(isDoctor
+        ? {
+            clinicId: placeId,
+            clinicName: placeName,
+            doctorId: providerId,
+            doctorName: providerName,
+          }
+        : {
+            storeId: placeId,
+            storeName: placeName,
+            staffId: validId(userId) ? new ObjectId(userId) : userId,
+            staffName: providerName,
+          }),
 
-      doctorId,
-      doctorName,
-      providerId: doctorId,
-      providerName: doctorName,
+      providerId,
+      providerName,
 
       serviceName,
       duration,
@@ -741,13 +731,6 @@ export async function POST(request) {
       amount,
       currency: "INR",
 
-      ...(role === "staff"
-        ? {
-            staffId: validId(userId) ? new ObjectId(userId) : userId,
-            staffName: actorName,
-          }
-        : {}),
-
       createdAt: now,
       updatedAt: now,
     };
@@ -763,16 +746,24 @@ export async function POST(request) {
     return json(
       {
         success: true,
-        message:
-          role === "doctor"
-            ? "Patient booked successfully by doctor"
-            : "Patient booked successfully by staff",
+        message: isDoctor
+          ? "Patient booked successfully by doctor"
+          : "Customer booked successfully by staff",
         role,
         createdBy: newBooking.createdBy,
-        clinicId: businessId,
-        clinicName: businessName,
-        doctorId,
-        doctorName,
+        ...(isDoctor
+          ? {
+              clinicId: placeId,
+              clinicName: placeName,
+              doctorId: providerId,
+              doctorName: providerName,
+            }
+          : {
+              storeId: placeId,
+              storeName: placeName,
+              staffId: providerId,
+              staffName: providerName,
+            }),
         tokenNumber: token,
         aheadCount,
         amount,
@@ -782,7 +773,7 @@ export async function POST(request) {
     );
   } catch (error) {
     console.error("POST /api/team/customer:", error);
-    return json({ error: "Failed to book patient" }, 500);
+    return json({ error: "Failed to book appointment" }, 500);
   }
 }
 
@@ -798,6 +789,8 @@ export async function PATCH(request) {
     if (context.response) return context.response;
 
     const { role, userId, client, db } = context;
+    const isDoctor = role === "doctor";
+    const entityLabel = isDoctor ? "patient" : "customer";
 
     let body;
     try {
@@ -837,7 +830,7 @@ export async function PATCH(request) {
       return json({ error: "A valid date is required (YYYY-MM-DD)" }, 400);
     }
 
-    const assignmentField = role === "doctor" ? "doctorId" : "staffId";
+    const assignmentField = isDoctor ? "doctorId" : "staffId";
     const assigneeVariants = idVariants(userId);
     if (!assigneeVariants.length) {
       return json({ error: "Invalid team member ID" }, 400);
@@ -867,7 +860,10 @@ export async function PATCH(request) {
       return json({ error: `Cannot start a booking with status "${currentStatus}"` }, 409);
     }
     if (action === "complete" && currentStatus !== "serving") {
-      return json({ error: 'Only a patient with status "serving" can be completed' }, 409);
+      return json(
+        { error: `Only a ${entityLabel} with status "serving" can be completed` },
+        409
+      );
     }
     if (action === "cancel" && currentStatus === "completed") {
       return json({ error: "Completed bookings cannot be cancelled" }, 409);
@@ -928,7 +924,7 @@ export async function PATCH(request) {
           if (otherActive) {
             conflict = {
               status: 409,
-              error: "Another patient is already being checked. Mark that patient Done first.",
+              error: `Another ${entityLabel} is already being served. Mark that ${entityLabel} Done first.`,
               activeBookingId: String(otherActive._id),
             };
             return;
@@ -936,7 +932,7 @@ export async function PATCH(request) {
         } else if (action === "complete" && freshStatus !== "serving") {
           conflict = {
             status: 409,
-            error: `Only a serving patient can be completed (current status: ${freshStatus})`,
+            error: `Only a serving ${entityLabel} can be completed (current status: ${freshStatus})`,
           };
           return;
         } else if (action === "cancel" && freshStatus === "completed") {
@@ -1007,7 +1003,7 @@ export async function PATCH(request) {
           if (otherActive) {
             return json(
               {
-                error: "Another patient is already being checked. Mark that patient Done first.",
+                error: `Another ${entityLabel} is already being served. Mark that ${entityLabel} Done first.`,
                 activeBookingId: String(otherActive._id),
               },
               409
@@ -1072,14 +1068,18 @@ export async function PATCH(request) {
       customer,
       message:
         action === "start"
-          ? "Checkup started"
+          ? isDoctor
+            ? "Checkup started"
+            : "Service started"
           : action === "complete"
-            ? "Patient marked as completed"
+            ? isDoctor
+              ? "Patient marked as completed"
+              : "Customer marked as completed"
             : "Booking cancelled",
     });
   } catch (error) {
     console.error("PATCH /api/team/customer:", error);
-    return json({ error: "Failed to update patient checkup" }, 500);
+    return json({ error: "Failed to update booking status" }, 500);
   } finally {
     if (mongoSession) {
       await mongoSession.endSession();

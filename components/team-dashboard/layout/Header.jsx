@@ -51,9 +51,9 @@ export default function Header({
             className="group relative flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-0 sm:px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-violet-700"
           >
             <Plus className="h-[23px] w-[23px] md:h-5 md:w-5" />
-            <span className="hidden sm:inline">Book for Patient</span>
+            <span className="hidden sm:inline">  Book for {isDoctor?"Patient":"Customer"}</span>
             <span className="pointer-events-none absolute right-0 top-full z-50 mt-2 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-200 group-hover:opacity-100 sm:hidden">
-              Book for Patient
+              Book for {isDoctor?"Patient":"Customer"}
             </span>
           </button>
 

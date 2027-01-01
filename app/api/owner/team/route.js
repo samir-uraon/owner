@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { ObjectId } from "mongodb";
@@ -37,6 +36,12 @@ function normalizeEmail(value) {
     : "";
 }
 
+function normalizePhone(value) {
+  return typeof value === "string"
+    ? value.replace(/\s+/g, "").trim()
+    : "";
+}
+
 function cleanString(value, maxLength = 200) {
   return typeof value === "string"
     ? value.trim().slice(0, maxLength)
@@ -59,25 +64,98 @@ function teamField(category) {
   return isClinic(category) ? "doctors" : "staff";
 }
 
-function getTeamRole(member, category) {
-  return isClinic(category)
-    ? "doctor"
-    : cleanString(member.role, 120).toLowerCase();
+// Clinic uses clinicId.
+// Every other business uses storeId.
+function businessReferenceField(category) {
+  return isClinic(category) ? "clinicId" : "storeId";
 }
 
-/**
- * Normalize service records.
- *
- * Supports:
- * ["General Consultation"]
- *
- * And:
- * [
- *   { name: "General Consultation", charge: 500 }
- * ]
- *
- * New service records are saved as objects.
- */
+// Authentication role is controlled by the server.
+function getTeamRole(member, category) {
+  return isClinic(category) ? "doctor" : "staff";
+}
+
+async function isContactAlreadyRegistered(
+  db,
+  { email, phone },
+  excludeMemberId = null
+) {
+  const conditions = [];
+
+  if (email) {
+    const emailRegex = {
+      $regex: `^${escapeRegex(email)}$`,
+      $options: "i",
+    };
+
+    conditions.push({
+      $or: [{ email: emailRegex }, { emailAddress: emailRegex }],
+    });
+  }
+
+  if (phone) {
+    conditions.push({
+      $or: [
+        { phone },
+        { phoneNumber: phone },
+        { mobile: phone },
+      ],
+    });
+  }
+
+  if (!conditions.length) {
+    return { exists: false, field: null };
+  }
+
+  const filter = {
+    $or: conditions,
+    ...(excludeMemberId
+      ? { _id: { $ne: new ObjectId(String(excludeMemberId)) } }
+      : {}),
+  };
+
+  const existingMember = await db.collection("team").findOne(filter, {
+    projection: {
+      _id: 1,
+      email: 1,
+      emailAddress: 1,
+      phone: 1,
+      phoneNumber: 1,
+      mobile: 1,
+    },
+  });
+
+  if (!existingMember) {
+    return { exists: false, field: null };
+  }
+
+  const emailMatched =
+    email &&
+    [existingMember.email, existingMember.emailAddress].some(
+      (value) =>
+        value &&
+        String(value).trim().toLowerCase() === email.toLowerCase()
+    );
+
+  const phoneMatched =
+    phone &&
+    [
+      existingMember.phone,
+      existingMember.phoneNumber,
+      existingMember.mobile,
+    ].some((value) => value && normalizePhone(String(value)) === phone);
+
+  return {
+    exists: true,
+    field:
+      emailMatched && phoneMatched
+        ? "email and phone number"
+        : emailMatched
+          ? "email"
+          : "phone number",
+  };
+}
+
 function cleanServices(value) {
   if (!Array.isArray(value)) return [];
 
@@ -175,12 +253,8 @@ function cleanSchedule(schedule = {}) {
 }
 
 /**
- * Profile information, services and schedule live in team.
- * The business document stores only member IDs.
- *
- * Services can be sent as either:
- * body.services
- * body.member.services
+ * - role = authentication role
+ * - specialization = doctor specialization or staff designation
  */
 function cleanMember(body, category) {
   const clinic = isClinic(category);
@@ -201,10 +275,9 @@ function cleanMember(body, category) {
       120
     ),
 
-    phone: cleanString(
-      body.phone ?? memberData.phone,
-      30
-    ),
+    phone: normalizePhone(
+      body.phone ?? memberData.phone
+    ).slice(0, 30),
 
     email: normalizeEmail(
       body.email ?? memberData.email
@@ -222,16 +295,15 @@ function cleanMember(body, category) {
       )
     ),
 
-    // Saved for both doctors and staff.
     services: cleanServices(servicesInput),
   };
 
-  if (clinic) {
-    member.specialization = cleanString(
-      body.specialization ?? memberData.specialization,
-      120
-    );
+  member.specialization = cleanString(
+    body.specialization ?? memberData.specialization,
+    120
+  );
 
+  if (clinic) {
     member.duration = Math.max(
       1,
       Math.min(
@@ -263,19 +335,16 @@ function cleanMember(body, category) {
       )
     );
 
-    member.emergencyBookingCharge =50
+    member.emergencyBookingCharge = 50;
 
     member.schedule = cleanSchedule(
       body.schedule ??
         memberData.schedule ??
         {}
     );
-  } else {
-    member.role = cleanString(
-      body.role ?? memberData.role,
-      120
-    );
   }
+
+  member.role = getTeamRole(member, category);
 
   return member;
 }
@@ -285,21 +354,15 @@ function validateMember(member, category) {
     return "Name is required";
   }
 
-  if (isClinic(category) && !member.specialization) {
-    return "Doctor specialization is required";
-  }
-
-  if (!isClinic(category) && !member.role) {
-    return "Staff role is required";
+  if (!member.specialization) {
+    return isClinic(category)
+      ? "Doctor specialization is required"
+      : "Staff designation is required";
   }
 
   return null;
 }
 
-/**
- * Supports ID-only arrays and legacy object arrays.
- * New writes always store strings.
- */
 function getMemberId(value) {
   if (typeof value === "string") {
     return value;
@@ -420,6 +483,9 @@ async function getOwnedBusiness(
   };
 }
 
+/**
+ * Find team account using the correct reference field.
+ */
 async function getTeamAccount(
   db,
   memberId,
@@ -431,21 +497,21 @@ async function getTeamAccount(
     return null;
   }
 
+  const referenceField =
+    businessReferenceField(category);
+
   return db.collection("team").findOne({
     _id: new ObjectId(memberId),
     ownerId,
-    clinicId: businessId,
+    [referenceField]: businessId,
     category,
   });
 }
 
 /**
  * GET
- *
- * Returns team records, including services from team.services.
- *
- * Business document:
- * doctors: ["teamObjectId1", "teamObjectId2"]
+ * Clinic: doctors[] + clinicId
+ * Other: staff[] + storeId
  */
 export async function GET(request) {
   try {
@@ -461,7 +527,10 @@ export async function GET(request) {
     const category = searchParams.get("category");
 
     if (!businessId || !category) {
-      return response("Business ID and category are required", 400);
+      return response(
+        "Business ID and category are required",
+        400
+      );
     }
 
     const client = await clientPromise;
@@ -474,21 +543,19 @@ export async function GET(request) {
       category
     );
 
-    if (result.error) {
-      return result.error;
-    }
+    if (result.error) return result.error;
 
     const business = result.business;
     const ownerId = result.ownerId;
 
-    // Get the correct member array from the business document.
     const field = teamField(category);
+    const referenceField =
+      businessReferenceField(category);
 
     const storedIds = Array.isArray(business[field])
       ? business[field]
       : [];
 
-    // Normalize member IDs to strings and remove duplicates.
     const memberIds = [
       ...new Set(
         storedIds
@@ -505,25 +572,15 @@ export async function GET(request) {
       });
     }
 
-    // Match ObjectId and string representations of ownerId
-    // and clinicId to support existing MongoDB records.
     const ownerIdString = String(ownerId);
-    const businessObjectId = business._id;
-    const businessObjectIdString = String(business._id);
+    const businessIdString = String(business._id);
 
-    const ownerIdValues = [ownerIdString];
+    const ownerIdValues = [ownerIdString, new ObjectId(ownerIdString)];
 
-    if (ObjectId.isValid(ownerIdString)) {
-      ownerIdValues.push(new ObjectId(ownerIdString));
-    }
-
-    const businessIdValues = [businessObjectIdString];
-
-    if (ObjectId.isValid(businessObjectIdString)) {
-      businessIdValues.push(
-        new ObjectId(businessObjectIdString)
-      );
-    }
+    const businessIdValues = [
+      businessIdString,
+      new ObjectId(businessIdString),
+    ];
 
     const accounts = await db
       .collection("team")
@@ -534,14 +591,13 @@ export async function GET(request) {
         ownerId: {
           $in: ownerIdValues,
         },
-        clinicId: {
+        [referenceField]: {
           $in: businessIdValues,
         },
         category,
       })
       .toArray();
 
-    // Preserve the member order from the business document.
     const accountsById = new Map(
       accounts.map((account) => [
         String(account._id),
@@ -552,20 +608,39 @@ export async function GET(request) {
     const team = memberIds
       .map((id) => accountsById.get(id))
       .filter(Boolean)
-      .map((account) => ({
-        ...serializeMember(account),
-        email: account.email ?? "",
-        phone: account.phone ?? "",
-        services: cleanServices(account.services),
-        role: account.role ?? "",
-        category,
-        isActive: account.isActive ?? true,
-        mustChangePassword:
-          account.mustChangePassword ?? false,
+      .map((account) => {
+        const legacyDesignation =
+          !isClinic(category) &&
+          account.role &&
+          account.role !== "staff"
+            ? account.role
+            : "";
 
-        // Retained for compatibility with the existing UI.
-        temporaryPassword: account.password ?? null,
-      }));
+        return {
+          ...serializeMember(account),
+
+          email: account.email ?? "",
+          phone: account.phone ?? "",
+
+          services: cleanServices(account.services),
+
+          role: getTeamRole(account, category),
+
+          specialization:
+            account.specialization ||
+            legacyDesignation,
+
+          category,
+
+          isActive: account.isActive ?? true,
+
+          mustChangePassword:
+            account.mustChangePassword ?? false,
+
+          // Do not expose stored passwords through GET.
+          temporaryPassword: null,
+        };
+      });
 
     return NextResponse.json({
       success: true,
@@ -580,17 +655,10 @@ export async function GET(request) {
 }
 
 /**
- * POST
- *
- * 1. Insert the complete member into team.
- * 2. Get the inserted ID.
- * 3. Store only that ID string in doctors[] or staff[].
+ * Normalize doctor and staff services.
  */
-
 function normalizeMemberServices(member, category) {
-  const isDoctor = category === "clinic";
-
-  if (isDoctor) {
+  if (isClinic(category)) {
     const fee = Number(member.fee);
 
     if (!Number.isFinite(fee) || fee < 0) {
@@ -629,7 +697,8 @@ function normalizeMemberServices(member, category) {
     )
   ) {
     return {
-      error: "Each staff service needs a valid name and charge.",
+      error:
+        "Each staff service needs a valid name and charge.",
     };
   }
 
@@ -641,6 +710,13 @@ function normalizeMemberServices(member, category) {
   };
 }
 
+/**
+ * POST
+ * 1. Insert member in team.
+ * 2. Clinic saves clinicId.
+ * 3. Other businesses save storeId.
+ * 4. Save member ID in business array.
+ */
 export async function POST(request) {
   let db;
   let insertedTeamId = null;
@@ -693,46 +769,74 @@ export async function POST(request) {
     businessObjectId = result.business._id;
     field = teamField(category);
 
-  let member = cleanMember(body, category);
+    const referenceField =
+      businessReferenceField(category);
 
-const normalized = normalizeMemberServices(
-  member,
-  category
-);
+    let member = cleanMember(body, category);
 
-if (normalized.error) {
-  return response(normalized.error, 400);
-}
+    const normalized = normalizeMemberServices(
+      member,
+      category
+    );
 
-member = normalized.member;
+    if (normalized.error) {
+      return response(normalized.error, 400);
+    }
 
-const validationError = validateMember(
-  member,
-  category
-);
+    member = normalized.member;
 
-if (validationError) {
-  return response(validationError, 400);
-}
+    const validationError = validateMember(
+      member,
+      category
+    );
+
+    if (validationError) {
+      return response(validationError, 400);
+    }
+
+    const emailToCheck = normalizeEmail(member.email);
+    const phoneToCheck = normalizePhone(member.phone);
+
+    if (emailToCheck || phoneToCheck) {
+      const duplicateCheck = await isContactAlreadyRegistered(db, {
+        email: emailToCheck,
+        phone: phoneToCheck,
+      });
+
+      if (duplicateCheck.exists) {
+        return response(
+          `This ${duplicateCheck.field} is already registered to another team member.`,
+          409
+        );
+      }
+    }
 
     const now = new Date();
+
     const temporaryPassword =
       generateTemporaryPassword();
 
-    // Profile, services and schedule are saved in team.
     const teamRecord = {
       ...member,
+
       ownerId,
-      clinicId: businessObjectId,
+
+      [referenceField]: businessObjectId,
+
       name: member.name,
-      email: member.email || null,
-      phone: member.phone || null,
+      email: emailToCheck || null,
+      phone: phoneToCheck || null,
+
       role: getTeamRole(member, category),
+
       category,
-        businessName:result.business.name,
+      businessName: result.business.name,
+
       password: temporaryPassword,
+
       isActive: true,
       mustChangePassword: true,
+
       createdAt: now,
       updatedAt: now,
     };
@@ -745,7 +849,6 @@ if (validationError) {
 
     const memberId = insertedTeamId.toString();
 
-    // Store only the ID string in the business document.
     const updateResult = await db
       .collection(CATEGORIES[category])
       .updateOne(
@@ -781,10 +884,12 @@ if (validationError) {
       {
         success: true,
         message: "Team member added successfully",
+
         member: serializeMember({
           ...teamRecord,
           _id: insertedTeamId,
         }),
+
         credentials: {
           memberId,
           temporaryPassword,
@@ -841,9 +946,7 @@ if (validationError) {
 
 /**
  * PUT
- *
- * Updates member profile, services and schedule in team.
- * The business array continues to store only the ID.
+ * Updates member using clinicId or storeId.
  */
 export async function PUT(request) {
   try {
@@ -854,8 +957,6 @@ export async function PUT(request) {
     }
 
     const body = await request.json();
-     
-    
 
     const businessId = cleanString(
       body.businessId,
@@ -900,6 +1001,9 @@ export async function PUT(request) {
     const businessObjectId = result.business._id;
     const field = teamField(category);
 
+    const referenceField =
+      businessReferenceField(category);
+
     const storedIds = Array.isArray(
       result.business[field]
     )
@@ -929,36 +1033,75 @@ export async function PUT(request) {
       return response("Team account not found", 404);
     }
 
-  let member = cleanMember(body, category);
+    let member = cleanMember(body, category);
 
-const normalized = normalizeMemberServices(
-  member,
-  category
-);
+    const normalized = normalizeMemberServices(
+      member,
+      category
+    );
 
-if (normalized.error) {
-  return response(normalized.error, 400);
-}
+    if (normalized.error) {
+      return response(normalized.error, 400);
+    }
 
-member = normalized.member;
+    member = normalized.member;
 
-const validationError = validateMember(
-  member,
-  category
-);
+    const validationError = validateMember(
+      member,
+      category
+    );
 
-if (validationError) {
-  return response(validationError, 400);
-}
+    if (validationError) {
+      return response(validationError, 400);
+    }
+
+    const currentEmail = normalizeEmail(
+      existingAccount.email || existingAccount.emailAddress
+    );
+    const currentPhone = normalizePhone(
+      existingAccount.phone || existingAccount.mobile
+    );
+
+    const nextEmail = normalizeEmail(member.email);
+    const nextPhone = normalizePhone(member.phone);
+
+    const emailChanged = Boolean(nextEmail && nextEmail !== currentEmail);
+    const phoneChanged = Boolean(nextPhone && nextPhone !== currentPhone);
+
+    if (emailChanged || phoneChanged) {
+      const duplicateCheck = await isContactAlreadyRegistered(
+        db,
+        {
+          email: emailChanged ? nextEmail : "",
+          phone: phoneChanged ? nextPhone : "",
+        },
+        memberId
+      );
+
+      if (duplicateCheck.exists) {
+        return response(
+          `This ${duplicateCheck.field} is already registered to another team member.`,
+          409
+        );
+      }
+    }
 
     const now = new Date();
 
     const updatedMember = {
       ...member,
+
+      email: nextEmail || null,
+      phone: nextPhone || null,
+
       ownerId,
-      clinicId: businessObjectId,
+
+      [referenceField]: businessObjectId,
+
       category,
+
       role: getTeamRole(member, category),
+
       updatedAt: now,
     };
 
@@ -968,7 +1111,7 @@ if (validationError) {
         {
           _id: new ObjectId(memberId),
           ownerId,
-          clinicId: businessObjectId,
+          [referenceField]: businessObjectId,
           category,
         },
         {
@@ -983,6 +1126,7 @@ if (validationError) {
     return NextResponse.json({
       success: true,
       message: "Team member updated successfully",
+
       member: serializeMember({
         ...existingAccount,
         ...updatedMember,
@@ -1001,9 +1145,7 @@ if (validationError) {
 
 /**
  * DELETE
- *
- * Remove the ID from the business array and delete
- * the corresponding team account.
+ * Removes ID from business array and deletes team account.
  */
 export async function DELETE(request) {
   try {
@@ -1054,6 +1196,9 @@ export async function DELETE(request) {
     const businessObjectId = result.business._id;
     const field = teamField(category);
 
+    const referenceField =
+      businessReferenceField(category);
+
     const storedIds = Array.isArray(
       result.business[field]
     )
@@ -1068,9 +1213,6 @@ export async function DELETE(request) {
       return response("Team member not found", 404);
     }
 
-    const now = new Date();
-
-    // Remove both string IDs and legacy object entries.
     const pullResult = await db
       .collection(CATEGORIES[category])
       .updateOne(
@@ -1089,7 +1231,7 @@ export async function DELETE(request) {
             },
           },
           $set: {
-            updatedAt: now,
+            updatedAt: new Date(),
           },
         }
       );
@@ -1103,7 +1245,7 @@ export async function DELETE(request) {
       .deleteOne({
         _id: new ObjectId(memberId),
         ownerId,
-        clinicId: businessObjectId,
+        [referenceField]: businessObjectId,
         category,
       });
 
@@ -1143,9 +1285,12 @@ export async function DELETE(request) {
     return NextResponse.json({
       success: true,
       message: "Team member removed successfully",
+
       memberId,
+
       accountDeleted:
         accountDeleteResult.deletedCount > 0,
+
       setupCompleted: hasMembers,
     });
   } catch (error) {

@@ -42,7 +42,7 @@ export default function ProfileForm({
               value={form.email}
               onChange={(event) => update("email", event.target.value)}
               type="email"
-              required
+             
               maxLength={254}
               placeholder="Enter your email address"
             />

@@ -255,7 +255,7 @@ export default function BookPatientModal({
             </div>
             <div className="min-w-0">
               <h2 id="book-patient-title" className="truncate text-lg font-bold text-slate-900">
-                Book for Patient
+                Book for {isDoctor ? "Patient" : "Customer"}
               </h2>
               <p className="truncate text-xs text-slate-500">
                 Booked by {isDoctor ? "Doctor" : "Staff"}

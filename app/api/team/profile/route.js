@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { ObjectId } from "mongodb";
@@ -11,43 +10,35 @@ const TEAM_ROLES = ["doctor", "staff"];
 const CATEGORY_CONFIG = {
   clinic: {
     collection: "clinics",
-    idFields: ["clinicId"],
+    idField: "clinicId",
   },
   saloon: {
     collection: "saloons",
-    idFields: ["saloonId", "salonId"],
+    idField: "storeId",
   },
   salon: {
     collection: "saloons",
-    idFields: ["saloonId", "salonId"],
+    idField: "storeId",
   },
   "beauty-parlour": {
     collection: "parlour",
-    idFields: ["parlourId", "beautyParlourId"],
+    idField: "storeId",
   },
   "beauty-parlor": {
     collection: "parlour",
-    idFields: ["parlourId", "beautyParlourId"],
+    idField: "storeId",
   },
   diagnostic: {
     collection: "diagnostic",
-    idFields: ["diagnosticId"],
+    idField: "storeId",
   },
   "diagnostic-centre": {
     collection: "diagnostic",
-    idFields: ["diagnosticId"],
+    idField: "storeId",
   },
 };
 
-const BUSINESS_ID_FIELDS = [
-  "clinicId",
-  "saloonId",
-  "salonId",
-  "parlourId",
-  "beautyParlourId",
-  "diagnosticId",
-  "businessId",
-];
+const BUSINESS_ID_FIELDS = ["clinicId", "storeId"];
 
 const WEEKDAYS = [
   "monday",
@@ -170,14 +161,12 @@ function getActiveHolidayDates(dates) {
 }
 
 /* =========================================================
-   DUPLICATE EMAIL / PHONE VALIDATION
+   DUPLICATE EMAIL / PHONE VALIDATION (ACROSS ALL TEAM)
 ========================================================= */
-
 
 async function isContactAlreadyRegistered(
   db,
   { email, phone },
-  role,
   currentMemberId
 ) {
   const conditions = [];
@@ -189,10 +178,7 @@ async function isContactAlreadyRegistered(
     };
 
     conditions.push({
-      $or: [
-        { email: emailRegex },
-        { emailAddress: emailRegex },
-      ],
+      $or: [{ email: emailRegex }, { emailAddress: emailRegex }],
     });
   }
 
@@ -209,26 +195,15 @@ async function isContactAlreadyRegistered(
   }
 
   if (!conditions.length) {
-    return {
-      exists: false,
-      field: null,
-    };
+    return { exists: false, field: null };
   }
 
-  const filter = {
-    role: {
-      $regex: `^${escapeRegex(role)}$`,
-      $options: "i",
+  const existingMember = await db.collection("team").findOne(
+    {
+      _id: { $ne: currentMemberId },
+      $or: conditions,
     },
-    _id: {
-      $ne: currentMemberId,
-    },
-    $or: conditions,
-  };
-
-  const existingMember = await db
-    .collection("team")
-    .findOne(filter, {
+    {
       projection: {
         _id: 1,
         email: 1,
@@ -237,13 +212,11 @@ async function isContactAlreadyRegistered(
         phoneNumber: 1,
         mobile: 1,
       },
-    });
+    }
+  );
 
   if (!existingMember) {
-    return {
-      exists: false,
-      field: null,
-    };
+    return { exists: false, field: null };
   }
 
   const emailMatched =
@@ -251,8 +224,7 @@ async function isContactAlreadyRegistered(
     [existingMember.email, existingMember.emailAddress].some(
       (value) =>
         value &&
-        String(value).trim().toLowerCase() ===
-          email.trim().toLowerCase()
+        String(value).trim().toLowerCase() === email.trim().toLowerCase()
     );
 
   const phoneMatched =
@@ -261,11 +233,7 @@ async function isContactAlreadyRegistered(
       existingMember.phone,
       existingMember.phoneNumber,
       existingMember.mobile,
-    ].some(
-      (value) =>
-        value &&
-        String(value).trim() === phone.trim()
-    );
+    ].some((value) => value && String(value).trim() === phone.trim());
 
   return {
     exists: true,
@@ -278,17 +246,13 @@ async function isContactAlreadyRegistered(
   };
 }
 
-
 /* =========================================================
    TEAM MEMBER AUTHENTICATION
 ========================================================= */
 
 async function getTeamMember(team, sessionUser) {
   const role = normalizeRole(sessionUser.role);
-
-  const id = String(
-    sessionUser.id || sessionUser._id || ""
-  ).trim();
+  const id = String(sessionUser.id || sessionUser._id || "").trim();
 
   if (id) {
     const identityConditions = [];
@@ -310,9 +274,7 @@ async function getTeamMember(team, sessionUser) {
     });
 
     if (member) {
-      return normalizeRole(member.role) === role
-        ? member
-        : null;
+      return normalizeRole(member.role) === role ? member : null;
     }
   }
 
@@ -345,7 +307,7 @@ async function getTeamMember(team, sessionUser) {
 }
 
 /* =========================================================
-   BUSINESS NAME
+   BUSINESS NAME (clinicId / storeId only)
 ========================================================= */
 
 async function getBusinessName(db, member) {
@@ -354,58 +316,39 @@ async function getBusinessName(db, member) {
     .toLowerCase();
 
   const config = CATEGORY_CONFIG[category];
-
   if (!config) return "";
 
-  const businessId =
-    config.idFields
-      .map((field) => member[field])
-      .find(
-        (value) =>
-          value != null && String(value).trim()
-      ) ??
+  const rawId =
+    member[config.idField] ??
     BUSINESS_ID_FIELDS.map((field) => member[field]).find(
-      (value) =>
-        value != null && String(value).trim()
+      (value) => value != null && String(value).trim()
     );
 
-  if (businessId == null) return "";
+  if (rawId == null) return "";
 
-  const id = String(businessId).trim();
+  const id = String(rawId).trim();
 
-  const identityConditions = [
-    { _id: id },
-    { businessId: id },
-    { clinicId: id },
-    { saloonId: id },
-    { salonId: id },
-    { parlourId: id },
-    { beautyParlourId: id },
-    { diagnosticId: id },
-  ];
+  const identityConditions = [{ _id: id }, { [config.idField]: id }];
 
   if (isObjectId(id)) {
-    identityConditions.push({
-      _id: new ObjectId(id),
-    });
+    const objectId = new ObjectId(id);
+    identityConditions.push({ _id: objectId }, { [config.idField]: objectId });
   }
 
-  const business = await db
-    .collection(config.collection)
-    .findOne(
-      { $or: identityConditions },
-      {
-        projection: {
-          name: 1,
-          businessName: 1,
-          clinicName: 1,
-          saloonName: 1,
-          salonName: 1,
-          parlourName: 1,
-          diagnosticName: 1,
-        },
-      }
-    );
+  const business = await db.collection(config.collection).findOne(
+    { $or: identityConditions },
+    {
+      projection: {
+        name: 1,
+        businessName: 1,
+        clinicName: 1,
+        saloonName: 1,
+        salonName: 1,
+        parlourName: 1,
+        diagnosticName: 1,
+      },
+    }
+  );
 
   return (
     business?.businessName ||
@@ -426,56 +369,32 @@ async function getBusinessName(db, member) {
 function serializeProfile(member, businessName = "") {
   if (!member) return null;
 
+  const role = normalizeRole(member.role);
+
   return {
     id: String(member._id),
-
     name: member.name || member.fullName || "",
-
     email: member.email || member.emailAddress || "",
-
     phone: member.phone || member.mobile || "",
-
-    role: normalizeRole(member.role),
-
+    role,
     category: member.category || "",
-
-    clinicId: member.clinicId
-      ? String(member.clinicId)
-      : "",
-
+    clinicId:
+      role === "doctor" && member.clinicId ? String(member.clinicId) : "",
+    storeId: role === "staff" && member.storeId ? String(member.storeId) : "",
     businessName,
-
     profileImage:
       member.profileImage ||
       member.image ||
       member.imageUrl ||
       member.photo ||
       "",
-
     experience: member.experience ?? null,
-
     specialization: member.specialization || "",
-
-    fee:
-      member.fee ??
-      member.checkupFee ??
-      member.charge ??
-      "",
-
-    duration:
-      member.duration ??
-      member.checkupDuration ??
-      null,
-
-    services: Array.isArray(member.services)
-      ? member.services
-      : [],
-
+    fee: member.fee ?? member.checkupFee ?? member.charge ?? "",
+    duration: member.duration ?? member.checkupDuration ?? null,
+    services: Array.isArray(member.services) ? member.services : [],
     schedule: member.schedule || {},
-
-    holidayDates: getActiveHolidayDates(
-      member.holidayDates
-    ),
+    holidayDates: getActiveHolidayDates(member.holidayDates),
   };
 }
 
@@ -519,11 +438,8 @@ function normalizeWeeklySchedule(schedule) {
   const normalized = {};
 
   for (const day of WEEKDAYS) {
-    const capitalizedDay =
-      day.charAt(0).toUpperCase() + day.slice(1);
-
-    const dayData =
-      schedule?.[day] ?? schedule?.[capitalizedDay];
+    const capitalizedDay = day.charAt(0).toUpperCase() + day.slice(1);
+    const dayData = schedule?.[day] ?? schedule?.[capitalizedDay];
 
     const inputSlots = Array.isArray(dayData)
       ? dayData
@@ -560,108 +476,65 @@ function normalizeWeeklySchedule(schedule) {
 ========================================================= */
 
 function getBookingSlot(booking) {
-  const slot =
-    booking.slot ??
-    booking.timeSlot ??
-    booking.appointmentSlot;
+  const slot = booking.slot ?? booking.timeSlot ?? booking.appointmentSlot;
 
-  if (
-    slot &&
-    typeof slot === "object" &&
-    !Array.isArray(slot)
-  ) {
+  if (slot && typeof slot === "object" && !Array.isArray(slot)) {
     return {
       open: normalizeSlotTime(
-        slot.open ??
-        booking.slotOpen ??
-        booking.openTime
+        slot.open ?? booking.slotOpen ?? booking.openTime
       ),
-
       close: normalizeSlotTime(
-        slot.close ??
-        booking.slotClose ??
-        booking.closeTime
+        slot.close ?? booking.slotClose ?? booking.closeTime
       ),
-
       checkupStartTime: normalizeSlotTime(
-        slot.checkupStartTime ??
-        booking.checkupStartTime
+        slot.checkupStartTime ?? booking.checkupStartTime
       ),
     };
   }
 
   if (typeof slot === "string") {
-    const match = slot.match(
-      /^\s*(.*?)\s*-\s*(.*?)\s*$/
-    );
+    const match = slot.match(/^\s*(.*?)\s*-\s*(.*?)\s*$/);
 
     if (match) {
       return {
         open: normalizeSlotTime(match[1]),
         close: normalizeSlotTime(match[2]),
-        checkupStartTime: normalizeSlotTime(
-          booking.checkupStartTime
-        ),
+        checkupStartTime: normalizeSlotTime(booking.checkupStartTime),
       };
     }
   }
 
-  const open =
-    booking.slotOpen ??
-    booking.openTime ??
-    booking.open;
-
-  const close =
-    booking.slotClose ??
-    booking.closeTime ??
-    booking.close;
+  const open = booking.slotOpen ?? booking.openTime ?? booking.open;
+  const close = booking.slotClose ?? booking.closeTime ?? booking.close;
 
   if (open && close) {
     return {
       open: normalizeSlotTime(open),
       close: normalizeSlotTime(close),
-      checkupStartTime: normalizeSlotTime(
-        booking.checkupStartTime
-      ),
+      checkupStartTime: normalizeSlotTime(booking.checkupStartTime),
     };
   }
 
   return null;
 }
 
-function bookingSlotMatchesSchedule(
-  booking,
-  availableSlots
-) {
+function bookingSlotMatchesSchedule(booking, availableSlots) {
   const bookingSlot = getBookingSlot(booking);
 
-  if (
-    !bookingSlot?.open ||
-    !bookingSlot?.close
-  ) {
+  if (!bookingSlot?.open || !bookingSlot?.close) {
     return false;
   }
 
   return availableSlots.some((scheduleSlot) => {
-    const sameOpen =
-      normalizeSlotTime(scheduleSlot.open) ===
-      bookingSlot.open;
-
+    const sameOpen = normalizeSlotTime(scheduleSlot.open) === bookingSlot.open;
     const sameClose =
-      normalizeSlotTime(scheduleSlot.close) ===
-      bookingSlot.close;
-
+      normalizeSlotTime(scheduleSlot.close) === bookingSlot.close;
     const sameCheckupStart =
       !bookingSlot.checkupStartTime ||
-      normalizeSlotTime(
-        scheduleSlot.checkupStartTime
-      ) === bookingSlot.checkupStartTime;
+      normalizeSlotTime(scheduleSlot.checkupStartTime) ===
+        bookingSlot.checkupStartTime;
 
-    return (
-      sameOpen &&
-      sameClose &&
-      sameCheckupStart
-    );
+    return sameOpen && sameClose && sameCheckupStart;
   });
 }
 
@@ -672,9 +545,7 @@ function getBookingWeekday(date) {
     return null;
   }
 
-  const parsed = new Date(
-    `${value}T00:00:00.000Z`
-  );
+  const parsed = new Date(`${value}T00:00:00.000Z`);
 
   if (
     Number.isNaN(parsed.getTime()) ||
@@ -683,19 +554,15 @@ function getBookingWeekday(date) {
     return null;
   }
 
-  return WEEKDAYS[
-    (parsed.getUTCDay() + 6) % 7
-  ] === undefined
-    ? "sunday"
-    : [
-        "sunday",
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-      ][parsed.getUTCDay()];
+  return [
+    "sunday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+  ][parsed.getUTCDay()];
 }
 
 /* =========================================================
@@ -703,32 +570,20 @@ function getBookingWeekday(date) {
 ========================================================= */
 
 function getBookingIdentityFilter(member, role) {
-  const identityField =
-    role === "doctor" ? "doctorId" : "staffId";
+  const identityField = role === "doctor" ? "doctorId" : "staffId";
 
-  const ids = [
-    member._id,
-    member.teamMemberId,
-    member.employeeId,
-    member.id,
-  ]
-    .filter(
-      (value) =>
-        value != null && String(value).trim()
-    )
+  const ids = [member._id, member.teamMemberId, member.employeeId, member.id]
+    .filter((value) => value != null && String(value).trim())
     .map(String);
 
   const uniqueIds = [...new Set(ids)];
-
   const conditions = uniqueIds.map((id) => ({
     [identityField]: id,
   }));
 
   if (isObjectId(String(member._id))) {
     conditions.push({
-      [identityField]: new ObjectId(
-        String(member._id)
-      ),
+      [identityField]: new ObjectId(String(member._id)),
     });
   }
 
@@ -758,28 +613,16 @@ function getBookingUpdateFields(role, reason) {
   return updateFields;
 }
 
-async function updateScheduleAffectedBookings(
-  db,
-  member,
-  newSchedule,
-  role
-) {
+async function updateScheduleAffectedBookings(db, member, newSchedule, role) {
   const bookings = db.collection("bookings");
-
   const today = getIndiaDateString();
 
   const existingBookings = await bookings
     .find({
       $and: [
         getBookingIdentityFilter(member, role),
-        {
-          date: { $gte: today },
-        },
-        {
-          status: {
-            $nin: PROTECTED_BOOKING_STATUSES,
-          },
-        },
+        { date: { $gte: today } },
+        { status: { $nin: PROTECTED_BOOKING_STATUSES } },
       ],
     })
     .toArray();
@@ -787,29 +630,14 @@ async function updateScheduleAffectedBookings(
   const affectedIds = [];
 
   for (const booking of existingBookings) {
-    const weekday = getBookingWeekday(
-      booking.date
-    );
-
+    const weekday = getBookingWeekday(booking.date);
     if (!weekday) continue;
 
-    const capitalizedDay =
-      weekday.charAt(0).toUpperCase() +
-      weekday.slice(1);
+    const capitalizedDay = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+    const daySchedule = newSchedule[weekday] ?? newSchedule[capitalizedDay];
+    const availableSlots = normalizeScheduleSlots(daySchedule);
 
-    const daySchedule =
-      newSchedule[weekday] ??
-      newSchedule[capitalizedDay];
-
-    const availableSlots =
-      normalizeScheduleSlots(daySchedule);
-
-    if (
-      !bookingSlotMatchesSchedule(
-        booking,
-        availableSlots
-      )
-    ) {
+    if (!bookingSlotMatchesSchedule(booking, availableSlots)) {
       affectedIds.push(booking._id);
     }
   }
@@ -819,9 +647,7 @@ async function updateScheduleAffectedBookings(
   const result = await bookings.updateMany(
     {
       _id: { $in: affectedIds },
-      status: {
-        $nin: PROTECTED_BOOKING_STATUSES,
-      },
+      status: { $nin: PROTECTED_BOOKING_STATUSES },
     },
     {
       $set: getBookingUpdateFields(
@@ -852,35 +678,31 @@ async function updateHolidayAffectedBookings(
 
   const today = getIndiaDateString();
 
-  const result = await db
-    .collection("bookings")
-    .updateMany(
-      {
-        $and: [
-          getBookingIdentityFilter(member, role),
-          {
-            date: {
-              $in: newlyAddedHolidays.filter(
-                (date) => date >= today
-              ),
-            },
+  const result = await db.collection("bookings").updateMany(
+    {
+      $and: [
+        getBookingIdentityFilter(member, role),
+        {
+          date: {
+            $in: newlyAddedHolidays.filter((date) => date >= today),
           },
-          {
-            status: {
-              $nin: PROTECTED_BOOKING_STATUSES,
-            },
+        },
+        {
+          status: {
+            $nin: PROTECTED_BOOKING_STATUSES,
           },
-        ],
-      },
-      {
-        $set: getBookingUpdateFields(
-          role,
-          role === "doctor"
-            ? "Doctor declared this date as a holiday."
-            : "Staff member declared this date as a holiday."
-        ),
-      }
-    );
+        },
+      ],
+    },
+    {
+      $set: getBookingUpdateFields(
+        role,
+        role === "doctor"
+          ? "Doctor declared this date as a holiday."
+          : "Staff member declared this date as a holiday."
+      ),
+    }
+  );
 
   console.log(`${role} holiday booking update:`, {
     memberId: String(member._id),
@@ -900,23 +722,17 @@ async function getContext() {
 
   if (!session?.user) {
     return {
-      error: json(
-        { message: "Please log in first." },
-        401
-      ),
+      error: json({ message: "Please log in first." }, 401),
     };
   }
 
-  const role = normalizeRole(
-    session.user.role
-  );
+  const role = normalizeRole(session.user.role);
 
   if (!TEAM_ROLES.includes(role)) {
     return {
       error: json(
         {
-          message:
-            "Only doctor and staff accounts can access this profile.",
+          message: "Only doctor and staff accounts can access this profile.",
         },
         403
       ),
@@ -926,20 +742,11 @@ async function getContext() {
   const client = await clientPromise;
   const db = client.db(process.env.MONGODB);
   const team = db.collection("team");
-
-  const member = await getTeamMember(
-    team,
-    session.user
-  );
+  const member = await getTeamMember(team, session.user);
 
   if (!member) {
     return {
-      error: json(
-        {
-          message: "Team member account not found.",
-        },
-        404
-      ),
+      error: json({ message: "Team member account not found." }, 404),
     };
   }
 
@@ -958,35 +765,18 @@ async function getContext() {
 export async function GET() {
   try {
     const context = await getContext();
-
     if (context.error) return context.error;
 
     const { db, member } = context;
-
-    const businessName = await getBusinessName(
-      db,
-      member
-    );
+    const businessName = await getBusinessName(db, member);
 
     return json({
       success: true,
-      profile: serializeProfile(
-        member,
-        businessName
-      ),
+      profile: serializeProfile(member, businessName),
     });
   } catch (error) {
-    console.error(
-      "GET team profile error:",
-      error
-    );
-
-    return json(
-      {
-        message: "Failed to load your profile.",
-      },
-      500
-    );
+    console.error("GET team profile error:", error);
+    return json({ message: "Failed to load your profile." }, 500);
   }
 }
 
@@ -997,68 +787,40 @@ export async function GET() {
 export async function PUT(request) {
   try {
     const context = await getContext();
-
     if (context.error) return context.error;
 
     const { db, team, member, role } = context;
 
     let body;
-
     try {
       body = await request.json();
     } catch {
-      return json(
-        {
-          message: "Invalid JSON request body.",
-        },
-        400
-      );
+      return json({ message: "Invalid JSON request body." }, 400);
     }
 
-    if (
-      !body ||
-      typeof body !== "object" ||
-      Array.isArray(body)
-    ) {
-      return json(
-        { message: "Invalid request body." },
-        400
-      );
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ message: "Invalid request body." }, 400);
     }
 
-    if (
-      body.role !== undefined &&
-      normalizeRole(body.role) !== role
-    ) {
-      return json(
-        {
-          message: "Forbidden: role mismatch.",
-        },
-        403
-      );
+    if (body.role !== undefined && normalizeRole(body.role) !== role) {
+      return json({ message: "Forbidden: role mismatch." }, 403);
     }
 
     const update = {};
-
     let emailToCheck = "";
     let phoneToCheck = "";
-
     let scheduleToUpdate = null;
     let holidayDatesToUpdate = null;
 
     /* =========================
        NAME
     ========================= */
-
     if (body.name !== undefined) {
       const name = String(body.name || "").trim();
 
       if (!name || name.length > 100) {
         return json(
-          {
-            message:
-              "Name is required and must be under 100 characters.",
-          },
+          { message: "Name is required and must be under 100 characters." },
           400
         );
       }
@@ -1069,23 +831,14 @@ export async function PUT(request) {
     /* =========================
        EMAIL
     ========================= */
-
     if (body.email !== undefined) {
-      const email = String(body.email || "")
-        .trim()
-        .toLowerCase();
+      const email = String(body.email || "").trim().toLowerCase();
 
       if (email && !isValidEmail(email)) {
-        return json(
-          {
-            message: "Please enter a valid email.",
-          },
-          400
-        );
+        return json({ message: "Please enter a valid email." }, 400);
       }
 
       emailToCheck = email;
-
       update.email = email || null;
 
       if (Object.hasOwn(member, "emailAddress")) {
@@ -1096,23 +849,17 @@ export async function PUT(request) {
     /* =========================
        PHONE
     ========================= */
-
     if (body.phone !== undefined) {
-      const phone = String(body.phone || "")
-        .replace(/\s+/g, "");
+      const phone = String(body.phone || "").replace(/\s+/g, "");
 
       if (phone && !isValidPhone(phone)) {
         return json(
-          {
-            message:
-              "Enter a valid 10-digit Indian mobile number.",
-          },
+          { message: "Enter a valid 10-digit Indian mobile number." },
           400
         );
       }
 
       phoneToCheck = phone;
-
       update.phone = phone || null;
 
       if (Object.hasOwn(member, "mobile")) {
@@ -1123,23 +870,31 @@ export async function PUT(request) {
     /* =========================
        DUPLICATE CONTACT CHECK
     ========================= */
+    const currentEmail = String(member.email || member.emailAddress || "")
+      .trim()
+      .toLowerCase();
+    const currentPhone = String(member.phone || member.mobile || "").replace(
+      /\s+/g,
+      ""
+    );
 
-    if (emailToCheck || phoneToCheck) {
-      const duplicateCheck =
-        await isContactAlreadyRegistered(
-          db,
-          {
-            email: emailToCheck,
-            phone: phoneToCheck,
-          },
-          role,
-          member._id
-        );
+    const emailChanged = Boolean(emailToCheck && emailToCheck !== currentEmail);
+    const phoneChanged = Boolean(phoneToCheck && phoneToCheck !== currentPhone);
+
+    if (emailChanged || phoneChanged) {
+      const duplicateCheck = await isContactAlreadyRegistered(
+        db,
+        {
+          email: emailChanged ? emailToCheck : "",
+          phone: phoneChanged ? phoneToCheck : "",
+        },
+        member._id
+      );
 
       if (duplicateCheck.exists) {
         return json(
           {
-            message: `This ${duplicateCheck.field} is already registered for another ${role} or account.`,
+            message: `This ${duplicateCheck.field} is already registered to another account.`,
           },
           409
         );
@@ -1149,17 +904,11 @@ export async function PUT(request) {
     /* =========================
        EXPERIENCE
     ========================= */
-
     if (body.experience !== undefined) {
-      if (
-        body.experience === null ||
-        body.experience === ""
-      ) {
+      if (body.experience === null || body.experience === "") {
         update.experience = null;
       } else {
-        const experience = Number(
-          body.experience
-        );
+        const experience = Number(body.experience);
 
         if (
           !Number.isFinite(experience) ||
@@ -1167,10 +916,7 @@ export async function PUT(request) {
           experience > 100
         ) {
           return json(
-            {
-              message:
-                "Experience must be between 0 and 100 years.",
-            },
+            { message: "Experience must be between 0 and 100 years." },
             400
           );
         }
@@ -1182,21 +928,15 @@ export async function PUT(request) {
     /* =========================
        PROFILE IMAGE
     ========================= */
-
     if (body.profileImage !== undefined) {
-      const imageUrl = String(
-        body.profileImage || ""
-      ).trim();
+      const imageUrl = String(body.profileImage || "").trim();
 
       if (imageUrl) {
         try {
           const parsedUrl = new URL(imageUrl);
-
           const validCloudinaryHost =
             parsedUrl.hostname === "res.cloudinary.com" ||
-            parsedUrl.hostname.endsWith(
-              ".res.cloudinary.com"
-            );
+            parsedUrl.hostname.endsWith(".res.cloudinary.com");
 
           if (
             parsedUrl.protocol !== "https:" ||
@@ -1206,95 +946,50 @@ export async function PUT(request) {
             parsedUrl.port
           ) {
             return json(
-              {
-                message:
-                  "Please provide a valid Cloudinary image URL.",
-              },
+              { message: "Please provide a valid Cloudinary image URL." },
               400
             );
           }
         } catch {
-          return json(
-            {
-              message: "Invalid profile image URL.",
-            },
-            400
-          );
+          return json({ message: "Invalid profile image URL." }, 400);
         }
 
         update.profileImage = imageUrl;
 
-        if (Object.hasOwn(member, "image")) {
-          update.image = imageUrl;
-        }
-
-        if (Object.hasOwn(member, "imageUrl")) {
-          update.imageUrl = imageUrl;
-        }
-
-        if (Object.hasOwn(member, "photo")) {
-          update.photo = imageUrl;
-        }
+        if (Object.hasOwn(member, "image")) update.image = imageUrl;
+        if (Object.hasOwn(member, "imageUrl")) update.imageUrl = imageUrl;
+        if (Object.hasOwn(member, "photo")) update.photo = imageUrl;
       } else {
         update.profileImage = null;
 
-        if (Object.hasOwn(member, "image")) {
-          update.image = null;
-        }
-
-        if (Object.hasOwn(member, "imageUrl")) {
-          update.imageUrl = null;
-        }
-
-        if (Object.hasOwn(member, "photo")) {
-          update.photo = null;
-        }
+        if (Object.hasOwn(member, "image")) update.image = null;
+        if (Object.hasOwn(member, "imageUrl")) update.imageUrl = null;
+        if (Object.hasOwn(member, "photo")) update.photo = null;
       }
     }
 
     /* =========================
        DOCTOR-ONLY FIELDS
     ========================= */
-
     if (role === "doctor") {
       if (body.specialization !== undefined) {
-        const specialization = String(
-          body.specialization || ""
-        ).trim();
+        const specialization = String(body.specialization || "").trim();
 
         if (specialization.length > 150) {
-          return json(
-            {
-              message:
-                "Specialization is too long.",
-            },
-            400
-          );
+          return json({ message: "Specialization is too long." }, 400);
         }
 
         update.specialization = specialization;
       }
 
       if (body.fee !== undefined) {
-        if (
-          body.fee === null ||
-          body.fee === ""
-        ) {
+        if (body.fee === null || body.fee === "") {
           update.fee = null;
         } else {
           const fee = Number(body.fee);
 
-          if (
-            !Number.isFinite(fee) ||
-            fee < 0
-          ) {
-            return json(
-              {
-                message:
-                  "Fee must be zero or greater.",
-              },
-              400
-            );
+          if (!Number.isFinite(fee) || fee < 0) {
+            return json({ message: "Fee must be zero or greater." }, 400);
           }
 
           update.fee = fee;
@@ -1302,26 +997,14 @@ export async function PUT(request) {
       }
 
       if (body.duration !== undefined) {
-        if (
-          body.duration === null ||
-          body.duration === ""
-        ) {
+        if (body.duration === null || body.duration === "") {
           update.duration = null;
         } else {
-          const duration = Number(
-            body.duration
-          );
+          const duration = Number(body.duration);
 
-          if (
-            !Number.isInteger(duration) ||
-            duration < 1 ||
-            duration > 480
-          ) {
+          if (!Number.isInteger(duration) || duration < 1 || duration > 480) {
             return json(
-              {
-                message:
-                  "Duration must be between 1 and 480 minutes.",
-              },
+              { message: "Duration must be between 1 and 480 minutes." },
               400
             );
           }
@@ -1334,25 +1017,13 @@ export async function PUT(request) {
     /* =========================
        SERVICES
     ========================= */
-
     if (body.services !== undefined) {
       if (!Array.isArray(body.services)) {
-        return json(
-          {
-            message: "Services must be an array.",
-          },
-          400
-        );
+        return json({ message: "Services must be an array." }, 400);
       }
 
       if (body.services.length > 100) {
-        return json(
-          {
-            message:
-              "You can add up to 100 services.",
-          },
-          400
-        );
+        return json({ message: "You can add up to 100 services." }, 400);
       }
 
       const normalizedServices = [];
@@ -1363,9 +1034,7 @@ export async function PUT(request) {
 
         if (typeof service === "string") {
           const name = service.trim();
-
           if (!name) continue;
-
           normalizedService = name;
         } else if (
           service &&
@@ -1374,13 +1043,8 @@ export async function PUT(request) {
           typeof service.name === "string"
         ) {
           const name = service.name.trim();
-
           if (!name) continue;
-
-          normalizedService = {
-            ...service,
-            name,
-          };
+          normalizedService = { ...service, name };
         } else {
           return json(
             {
@@ -1400,9 +1064,7 @@ export async function PUT(request) {
         if (seen.has(key)) continue;
 
         seen.add(key);
-        normalizedServices.push(
-          normalizedService
-        );
+        normalizedServices.push(normalizedService);
       }
 
       update.services = normalizedServices;
@@ -1411,33 +1073,19 @@ export async function PUT(request) {
     /* =========================
        SCHEDULE
     ========================= */
-
     if (body.schedule !== undefined) {
       if (
         !body.schedule ||
         typeof body.schedule !== "object" ||
         Array.isArray(body.schedule)
       ) {
-        return json(
-          {
-            message: "Invalid schedule format.",
-          },
-          400
-        );
+        return json({ message: "Invalid schedule format." }, 400);
       }
 
-      const newSchedule =
-        normalizeWeeklySchedule(body.schedule);
+      const newSchedule = normalizeWeeklySchedule(body.schedule);
+      const oldSchedule = normalizeWeeklySchedule(member.schedule || {});
 
-      const oldSchedule =
-        normalizeWeeklySchedule(
-          member.schedule || {}
-        );
-
-      if (
-        JSON.stringify(oldSchedule) !==
-        JSON.stringify(newSchedule)
-      ) {
+      if (JSON.stringify(oldSchedule) !== JSON.stringify(newSchedule)) {
         scheduleToUpdate = newSchedule;
         update.schedule = newSchedule;
       }
@@ -1446,12 +1094,8 @@ export async function PUT(request) {
     /* =========================
        HOLIDAYS
     ========================= */
-
     if (body.holidayDates !== undefined) {
-      const normalizedDates =
-        normalizeHolidayDates(
-          body.holidayDates
-        );
+      const normalizedDates = normalizeHolidayDates(body.holidayDates);
 
       if (normalizedDates === null) {
         return json(
@@ -1463,42 +1107,27 @@ export async function PUT(request) {
         );
       }
 
-      const previousDates = Array.isArray(
-        member.holidayDates
-      )
+      const today = getIndiaDateString();
+      const previousDates = Array.isArray(member.holidayDates)
         ? member.holidayDates.filter(
             (date) =>
               typeof date === "string" &&
               /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-              date < getIndiaDateString()
+              date < today
           )
         : [];
 
       const mergedDates = [
-        ...new Set([
-          ...previousDates,
-          ...normalizedDates,
-        ]),
+        ...new Set([...previousDates, ...normalizedDates]),
       ].sort();
 
-      const oldActiveDates =
-        getActiveHolidayDates(
-          member.holidayDates
-        );
+      const oldActiveDates = getActiveHolidayDates(member.holidayDates);
+      const newActiveDates = getActiveHolidayDates(mergedDates);
 
-      const newActiveDates =
-        getActiveHolidayDates(
-          mergedDates
-        );
-
-      if (
-        JSON.stringify(oldActiveDates) !==
-        JSON.stringify(newActiveDates)
-      ) {
+      if (JSON.stringify(oldActiveDates) !== JSON.stringify(newActiveDates)) {
         holidayDatesToUpdate = newActiveDates.filter(
           (date) => !oldActiveDates.includes(date)
         );
-
         update.holidayDates = mergedDates;
       }
     }
@@ -1506,13 +1135,9 @@ export async function PUT(request) {
     /* =========================
        NO CHANGES
     ========================= */
-
     if (Object.keys(update).length === 0) {
       return json(
-        {
-          message:
-            "No valid profile changes were provided.",
-        },
+        { message: "No valid profile changes were provided." },
         400
       );
     }
@@ -1522,99 +1147,55 @@ export async function PUT(request) {
     /* =========================
        SAVE PROFILE
     ========================= */
-
-    const result = await team.updateOne(
-      {
-        _id: member._id,
-      },
-      {
-        $set: update,
-      }
-    );
+    const result = await team.updateOne({ _id: member._id }, { $set: update });
 
     if (!result.matchedCount) {
-      return json(
-        {
-          message:
-            "Team member account was not found.",
-        },
-        404
-      );
+      return json({ message: "Team member account was not found." }, 404);
     }
 
     /* =========================
        UPDATE AFFECTED BOOKINGS
     ========================= */
-
     let affectedScheduleBookings = 0;
     let affectedHolidayBookings = 0;
 
     if (scheduleToUpdate) {
-      affectedScheduleBookings =
-        await updateScheduleAffectedBookings(
-          db,
-          member,
-          scheduleToUpdate,
-          role
-        );
+      affectedScheduleBookings = await updateScheduleAffectedBookings(
+        db,
+        member,
+        scheduleToUpdate,
+        role
+      );
     }
 
-    if (
-      holidayDatesToUpdate &&
-      holidayDatesToUpdate.length > 0
-    ) {
-      affectedHolidayBookings =
-        await updateHolidayAffectedBookings(
-          db,
-          member,
-          role,
-          holidayDatesToUpdate
-        );
+    if (holidayDatesToUpdate && holidayDatesToUpdate.length > 0) {
+      affectedHolidayBookings = await updateHolidayAffectedBookings(
+        db,
+        member,
+        role,
+        holidayDatesToUpdate
+      );
     }
 
     /* =========================
        FETCH UPDATED PROFILE
     ========================= */
-
-    const updatedMember = await team.findOne({
-      _id: member._id,
-    });
-
-    const businessName = await getBusinessName(
-      db,
-      updatedMember
-    );
+    const updatedMember = await team.findOne({ _id: member._id });
+    const businessName = await getBusinessName(db, updatedMember);
 
     return json({
       success: true,
       message: "Profile updated successfully.",
-
       affectedBookings: {
         schedule: affectedScheduleBookings,
         holidays: affectedHolidayBookings,
-        total:
-          affectedScheduleBookings +
-          affectedHolidayBookings,
+        total: affectedScheduleBookings + affectedHolidayBookings,
       },
-
-      profile: serializeProfile(
-        updatedMember,
-        businessName
-      ),
+      profile: serializeProfile(updatedMember, businessName),
     });
   } catch (error) {
-    console.error(
-      "PUT team profile error:",
-      error
-    );
-
-    return json(
-      {
-        message:
-          "Failed to process your profile update.",
-      },
-      500
-    );
+    console.error("PUT team profile error:", error);
+    return json({ message: "Failed to process your profile update." }, 500);
   }
 }
 
@@ -1626,15 +1207,12 @@ export async function PUT(request) {
 export async function DELETE() {
   try {
     const context = await getContext();
-
     if (context.error) return context.error;
 
     const { db, team, member } = context;
 
     await team.updateOne(
-      {
-        _id: member._id,
-      },
+      { _id: member._id },
       {
         $unset: {
           profileImage: "",
@@ -1648,39 +1226,18 @@ export async function DELETE() {
       }
     );
 
-    const updatedMember = await team.findOne({
-      _id: member._id,
-    });
-
+    const updatedMember = await team.findOne({ _id: member._id });
     const businessName = updatedMember
-      ? await getBusinessName(
-          db,
-          updatedMember
-        )
+      ? await getBusinessName(db, updatedMember)
       : "";
 
     return json({
       success: true,
-      message:
-        "Profile image removed successfully.",
-
-      profile: serializeProfile(
-        updatedMember,
-        businessName
-      ),
+      message: "Profile image removed successfully.",
+      profile: serializeProfile(updatedMember, businessName),
     });
   } catch (error) {
-    console.error(
-      "DELETE team profile image error:",
-      error
-    );
-
-    return json(
-      {
-        message:
-          "Failed to remove the profile image.",
-      },
-      500
-    );
+    console.error("DELETE team profile image error:", error);
+    return json({ message: "Failed to remove the profile image." }, 500);
   }
 }

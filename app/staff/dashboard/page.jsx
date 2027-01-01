@@ -2,7 +2,7 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
-import TeamDashboard from "@/components/dashboard/TeamDashboard";
+import TeamDashboard from "@/components/team-dashboard";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 
 export const metadata = {

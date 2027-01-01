@@ -296,7 +296,8 @@ function emptyDoctor() {
 function emptyStaff() {
   return {
     name: "",
-    role: "",
+    role: "staff",
+    specialization: "",
     phone: "",
     email: "",
     experience: 0,
@@ -305,7 +306,7 @@ function emptyStaff() {
 }
 
 function isClinic(category) {
-  return String(category || "").toLowerCase() === "clinic";
+  return String(category || "").trim().toLowerCase() === "clinic";
 }
 
 async function readResponse(response, fallback) {
@@ -558,8 +559,7 @@ function BusinessProfileContent() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [draggingImage, setDraggingImage] = useState(false);
   const [deletingId, setDeletingId] = useState("");
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [editing, setEditing] = useState(false);
   const [teamEditor, setTeamEditor] = useState(null);
   const [pendingImageFile, setPendingImageFile] = useState(null);
@@ -678,6 +678,7 @@ function BusinessProfileContent() {
     try {
       await navigator.clipboard.writeText(String(value));
       setCopiedField(field);
+      toast.success("Copied to clipboard");
 
       window.setTimeout(() => {
         setCopiedField((previous) =>
@@ -692,7 +693,9 @@ function BusinessProfileContent() {
   const loadData = useCallback(
     async ({ force = false, silent = false } = {}) => {
       if (!businessId || !category) {
-        setError("Business ID or category is missing.");
+        const msg = "Business ID or category is missing.";
+        setLoadError(msg);
+        toast.error(msg);
         setLoading(false);
         return;
       }
@@ -700,7 +703,7 @@ function BusinessProfileContent() {
       if (sessionStatus === "loading") return;
 
       if (!silent) setLoading(true);
-      setError("");
+      setLoadError("");
 
       const query = new URLSearchParams({
         businessId,
@@ -842,9 +845,11 @@ function BusinessProfileContent() {
         setImagePreview(data.business.imageUrl || "");
         setTeam(data.team);
       } catch (err) {
-        setError(
-          err.message || "Could not load profile."
-        );
+        const msg = err.message || "Could not load profile.";
+        if (!silent) {
+          setLoadError(msg);
+        }
+        toast.error(msg);
       } finally {
         if (!silent) {
           setLoading(false);
@@ -878,8 +883,6 @@ function BusinessProfileContent() {
     if (!confirmed) return;
 
     setDeletingBusiness(true);
-    setError("");
-    setNotice("");
 
     try {
       const query = new URLSearchParams({
@@ -902,12 +905,11 @@ function BusinessProfileContent() {
       );
 
       invalidateBusinessProfileCache(cacheKey);
+      toast.success("Business deleted successfully.");
 
       router.replace("/owner/dashboard");
     } catch (err) {
-      setError(
-        err.message || "Could not delete business."
-      );
+      toast.error(err.message || "Could not delete business.");
       setDeletingBusiness(false);
     }
   };
@@ -919,16 +921,13 @@ function BusinessProfileContent() {
   const uploadBusinessImage = (file) => {
     if (!file || saving || uploadingImage) return;
 
-    setError("");
-    setNotice("");
-
     if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      setError("Choose a JPG, PNG, or WebP image.");
+      toast.error("Choose a JPG, PNG, or WebP image.");
       return;
     }
 
     if (file.size > MAX_IMAGE_SIZE) {
-      setError("Image size must be 5 MB or less.");
+      toast.error("Image size must be 5 MB or less.");
       return;
     }
 
@@ -943,9 +942,7 @@ function BusinessProfileContent() {
     setPendingImageFile(file);
     setImagePreview(previewUrl);
 
-    setNotice(
-      "Image selected. Click Save changes to apply it."
-    );
+    toast.success("Image selected. Click Save changes to apply it.");
   };
 
   const handleImageInput = (event) => {
@@ -981,10 +978,7 @@ function BusinessProfileContent() {
     setImagePreview("");
     updateForm("imageUrl", "");
 
-    setNotice(
-      "Image removal selected. Click Save changes to apply it."
-    );
-    setError("");
+    toast.success("Image removal selected. Click Save changes to apply it.");
 
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
@@ -1008,8 +1002,6 @@ function BusinessProfileContent() {
     }
 
     setSaving(true);
-    setError("");
-    setNotice("");
 
     let imageUploadStarted = false;
 
@@ -1153,9 +1145,7 @@ function BusinessProfileContent() {
 
       invalidateBusinessProfileCache(cacheKey);
 
-      setNotice(
-        "Business profile updated successfully."
-      );
+      toast.success("Business profile updated successfully.");
 
       // Background refresh: don't flash the page loader.
       await loadData({
@@ -1163,9 +1153,7 @@ function BusinessProfileContent() {
         silent: true,
       });
     } catch (err) {
-      setError(
-        err.message || "Could not save business profile."
-      );
+      toast.error(err.message || "Could not save business profile.");
     } finally {
       setSaving(false);
 
@@ -1182,40 +1170,24 @@ function BusinessProfileContent() {
   const openNewMember = () => {
     if (saving || teamSaving || deletingBusiness) return;
 
-    setError("");
-    setNotice("");
-
     setTeamEditor(
       clinic ? emptyDoctor() : emptyStaff()
     );
   };
 
-  const openEditMember = (member) => {
-    if (saving || teamSaving || deletingBusiness) return;
-
-    setError("");
-    setNotice("");
-
+  function openEditMember(member) {
     setTeamEditor({
       ...(clinic ? emptyDoctor() : emptyStaff()),
       ...member,
+      role: clinic ? "doctor" : "staff",
       schedule: clinic
-        ? normalizeSchedule(
-            member.schedule || emptySchedule()
-          )
+        ? normalizeSchedule(member.schedule)
         : undefined,
       services: Array.isArray(member.services)
-        ? member.services.map((service) =>
-            typeof service === "string"
-              ? { name: service, charge: "" }
-              : {
-                  name: service.name || "",
-                  charge: service.charge ?? "",
-                }
-          )
+        ? member.services
         : [],
     });
-  };
+  }
 
   const updateTeamEditor = (key, value) => {
     setTeamEditor((previous) => {
@@ -1348,8 +1320,6 @@ function BusinessProfileContent() {
     }
 
     setTeamSaving(true);
-    setError("");
-    setNotice("");
 
     try {
       const editingMember = Boolean(
@@ -1461,7 +1431,7 @@ function BusinessProfileContent() {
           }
         }
       } else {
-        if (!String(teamEditor.role || "").trim()) {
+        if (!String(teamEditor.specialization || "").trim()) {
           throw new Error(
             "Staff role or designation is required."
           );
@@ -1538,7 +1508,7 @@ function BusinessProfileContent() {
         name: memberName,
         businessId,
         category,
-        type: clinic ? "doctor" : "staff",
+        role: clinic ? "doctor" : "staff",
 
         ...(clinic
           ? {
@@ -1593,16 +1563,14 @@ function BusinessProfileContent() {
 
       setTeamEditor(null);
 
-      setNotice(
-        `${teamLabel} saved successfully.`
-      );
+      toast.success(`${teamLabel} saved successfully.`);
 
       await loadData({
         force: true,
         silent: true,
       });
     } catch (err) {
-      setError(
+      toast.error(
         err.message ||
           `Could not save ${teamLabel.toLowerCase()}.`
       );
@@ -1639,13 +1607,11 @@ function BusinessProfileContent() {
     );
 
     if (!memberId) {
-      setError("Could not identify this team member.");
+      toast.error("Could not identify this team member.");
       return;
     }
 
     setDeletingId(memberId);
-    setError("");
-    setNotice("");
 
     try {
       const query = new URLSearchParams({
@@ -1682,16 +1648,14 @@ function BusinessProfileContent() {
         )
       );
 
-      setNotice(
-        `${teamLabel} removed successfully.`
-      );
+      toast.success(`${teamLabel} removed successfully.`);
 
       await loadData({
         force: true,
         silent: true,
       });
     } catch (err) {
-      setError(
+      toast.error(
         err.message ||
           `Could not remove ${teamLabel.toLowerCase()}.`
       );
@@ -1718,7 +1682,7 @@ function BusinessProfileContent() {
     );
   }
 
-  if (error && !business) {
+  if (loadError && !business) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
         <div className="w-full max-w-md rounded-3xl border bg-white p-8 text-center">
@@ -1732,7 +1696,7 @@ function BusinessProfileContent() {
           </h1>
 
           <p className="mt-2 text-sm text-slate-500">
-            {error}
+            {loadError}
           </p>
 
           <button
@@ -1933,50 +1897,6 @@ function BusinessProfileContent() {
       </header>
 
       <div className="mx-auto max-w-5xl px-4 py-7 sm:px-6 lg:py-10">
-        {error && (
-          <div
-            role="alert"
-            className="mb-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
-          >
-            <AlertCircle
-              size={18}
-              className="mt-0.5 shrink-0"
-            />
-
-            <span className="flex-1">{error}</span>
-
-            <button
-              type="button"
-              onClick={() => setError("")}
-              aria-label="Dismiss error"
-            >
-              <X size={17} />
-            </button>
-          </div>
-        )}
-
-        {notice && (
-          <div
-            role="status"
-            className="mb-4 flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-700"
-          >
-            <CheckCircle2
-              size={18}
-              className="mt-0.5"
-            />
-
-            <span className="flex-1">{notice}</span>
-
-            <button
-              type="button"
-              onClick={() => setNotice("")}
-              aria-label="Dismiss notice"
-            >
-              <X size={17} />
-            </button>
-          </div>
-        )}
-
         {/* Business profile */}
 
         <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
@@ -2018,44 +1938,36 @@ function BusinessProfileContent() {
                 </div>
               </div>
 
-          
-{!editing && (
-  <div className="flex w-full shrink-0 flex-col gap-3 sm:w-auto sm:flex-row sm:items-center">
+              {!editing && (
+                <div className="flex w-full shrink-0 flex-col gap-3 sm:w-auto sm:flex-row sm:items-center">
+                  {/* Edit button */}
+                  <button
+                    type="button"
+                    disabled={deletingBusiness || saving || teamSaving}
+                    onClick={() => setEditing(true)}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-3 text-sm font-semibold text-indigo-700 transition-all duration-200 hover:border-indigo-300 hover:bg-indigo-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                  >
+                    <Pencil size={17} strokeWidth={2} />
+                    Edit details
+                  </button>
 
-    {/* Edit button */}
-    <button
-      type="button"
-      disabled={deletingBusiness || saving || teamSaving}
-      onClick={() => {
-        setError("");
-        setNotice("");
-        setEditing(true);
-      }}
-      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-3 text-sm font-semibold text-indigo-700 transition-all duration-200 hover:border-indigo-300 hover:bg-indigo-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-    >
-      <Pencil size={17} strokeWidth={2} />
-      Edit details
-    </button>
+                  {/* Delete button */}
+                  <button
+                    type="button"
+                    disabled={deletingBusiness || saving || teamSaving}
+                    onClick={deleteBusiness}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-5 py-3 text-sm font-semibold text-red-600 transition-all duration-200 hover:border-red-300 hover:bg-red-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                  >
+                    {deletingBusiness ? (
+                      <LoaderCircle size={17} className="animate-spin" />
+                    ) : (
+                      <Trash2 size={17} strokeWidth={2} />
+                    )}
 
-    {/* Delete button */}
-    <button
-      type="button"
-      disabled={deletingBusiness || saving || teamSaving}
-      onClick={deleteBusiness}
-      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-5 py-3 text-sm font-semibold text-red-600 transition-all duration-200 hover:border-red-300 hover:bg-red-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-    >
-      {deletingBusiness ? (
-        <LoaderCircle size={17} className="animate-spin" />
-      ) : (
-        <Trash2 size={17} strokeWidth={2} />
-      )}
-
-      {deletingBusiness ? "Deleting..." : "Delete business"}
-    </button>
-
-  </div>
-)}
-
+                    {deletingBusiness ? "Deleting..." : "Delete business"}
+                  </button>
+                </div>
+              )}
             </div>
 
             {editing ? (
@@ -2410,8 +2322,6 @@ function BusinessProfileContent() {
                     onClick={async () => {
                       setEditing(false);
                       setMapOpen(false);
-                      setError("");
-                      setNotice("");
                       setPendingImageFile(null);
 
                       if (objectUrlRef.current) {
@@ -3041,11 +2951,11 @@ function BusinessProfileContent() {
                           required
                           maxLength={120}
                           className={inputClass}
-                          placeholder="Receptionist, stylist, technician..."
-                          value={teamEditor.role || ""}
+                          placeholder="Receptionist, Hair Stylist, Beautician, Lab Technician..."
+                          value={teamEditor.specialization || ""}
                           onChange={(e) =>
                             updateTeamEditor(
-                              "role",
+                              "specialization",
                               e.target.value
                             )
                           }

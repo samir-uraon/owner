@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { signOut } from "next-auth/react";
 import {
   AlertCircle,
+  CalendarClock,
   CheckCircle2,
   LayoutDashboard,
   LoaderCircle,
@@ -41,6 +42,55 @@ import {
 export default function TeamDashboard({ role = "staff" }) {
   const isDoctor = role === "doctor";
   const roleLabel = isDoctor ? "Doctor" : "Staff";
+
+  // Centralized labels so doctor & staff never leak each other's wording
+  const labels = isDoctor
+    ? {
+        todayNav: "Today's Checkup",
+        bookingsNav: "Patient queue",
+        entityLower: "patient",
+        actionName: "checkup",
+        actionNameCap: "Checkup",
+        notifyTitle: "Your Checkup Is Ready!",
+        notifyMessage: "Please proceed to the doctor's room. Your checkup is ready.",
+        completeToast: "Patient checkup marked as complete.",
+        startBlocked: "Start today's checkup session before starting a patient's checkup.",
+        closeConfirm: (label) =>
+          `Close ${label}? New checkups will be blocked for this session.`,
+        serviceName: "Consultation",
+        service: "General Consultation",
+      }
+    : {
+        todayNav: "Today's Schedule",
+        bookingsNav: "Bookings",
+        entityLower: "customer",
+        actionName: "service",
+        actionNameCap: "Service",
+        notifyTitle: "Your Turn Is Ready!",
+        notifyMessage: "Please proceed to the service desk. Your turn is ready.",
+        completeToast: "Booking marked as complete.",
+        startBlocked: "Start today's session before starting a customer's service.",
+        closeConfirm: (label) =>
+          `Close ${label}? New bookings will be blocked for this session.`,
+        serviceName: "Service",
+        service: "General Service",
+      };
+
+  const theme = isDoctor
+    ? {
+        pageBg: "bg-[#f4fbfa]",
+        loaderBg: "bg-teal-50/60",
+        loaderIconWrap: "bg-teal-100 text-teal-700 ring-1 ring-teal-200/70",
+        loaderSubtitle: "Loading doctor workspace, patients and schedule",
+        noticeBox: "border-teal-200 bg-teal-50 text-teal-800",
+      }
+    : {
+        pageBg: "bg-[#f7f8fc]",
+        loaderBg: "bg-slate-50",
+        loaderIconWrap: "bg-violet-100 text-violet-700 ring-1 ring-violet-200/70",
+        loaderSubtitle: "Loading staff workspace, bookings and schedule",
+        noticeBox: "border-emerald-200 bg-emerald-50 text-emerald-700",
+      };
 
   const [activeView, setActiveView] = useState("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -135,8 +185,8 @@ export default function TeamDashboard({ role = "staff" }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           userId: customer.userId,
-          title: "Your Checkup Is Ready!",
-          message: "Please proceed to the doctor's room. Your checkup is ready.",
+          title: labels.notifyTitle,
+          message: labels.notifyMessage,
           url: "/my-bookings",
         }),
       });
@@ -146,10 +196,12 @@ export default function TeamDashboard({ role = "staff" }) {
         throw new Error(data.message || "Failed to send notification");
       }
 
-      toast.success("Patient notified successfully!");
+      toast.success(
+        isDoctor ? "Patient notified successfully!" : "Customer notified successfully!"
+      );
     } catch (error) {
       console.error("Notification error:", error);
-      toast.error(error.message || "Unable to notify patient");
+      toast.error(error.message || `Unable to notify ${labels.entityLower}`);
     } finally {
       setNotifyingCustomerId(null);
     }
@@ -246,7 +298,9 @@ export default function TeamDashboard({ role = "staff" }) {
 
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(result?.error || "Unable to load today's patients.");
+        throw new Error(
+          result?.error || `Unable to load today's ${labels.entityLower}s.`
+        );
       }
 
       const list =
@@ -261,15 +315,14 @@ export default function TeamDashboard({ role = "staff" }) {
 
       setTodayCustomers(Array.isArray(list) ? list : []);
     } catch (error) {
-      toast.error(error.message || "Unable to load today's patients.");
+      toast.error(error.message || `Unable to load today's ${labels.entityLower}s.`);
     } finally {
       setLoadingToday(false);
     }
-  }, [role]);
+  }, [role, labels.entityLower]);
 
+  // Now runs for both doctor and staff
   const loadTodaySessionStates = useCallback(async () => {
-    if (!isDoctor) return;
-
     try {
       const params = new URLSearchParams({ role, date: todayDate });
       const response = await fetch(`${API.sessions}?${params.toString()}`, {
@@ -303,7 +356,7 @@ export default function TeamDashboard({ role = "staff" }) {
     } catch (error) {
       console.error("Unable to load today's session states:", error);
     }
-  }, [isDoctor, role, todayDate]);
+  }, [role, todayDate]);
 
   useEffect(() => {
     loadInitialData();
@@ -344,7 +397,7 @@ export default function TeamDashboard({ role = "staff" }) {
 
     const confirmMessage = {
       start: `Start ${sessionLabel}?`,
-      close: `Close ${sessionLabel}? New checkups will be blocked for this session.`,
+      close: labels.closeConfirm(sessionLabel),
       cancel: `Cancel ${sessionLabel}? Waiting bookings will be moved to pending.`,
     };
 
@@ -365,7 +418,7 @@ export default function TeamDashboard({ role = "staff" }) {
               : action === "close"
                 ? "close-session"
                 : "cancel-session",
-          role: "doctor",
+          role,
           date: todayDate,
           sessionId,
           sessionLabel,
@@ -497,11 +550,11 @@ export default function TeamDashboard({ role = "staff" }) {
         .includes(normalizeSession(customerSession))
     );
 
-    if (isDoctor && matchingSlot && getSessionState(matchingSlot) !== "active") {
+    if (matchingSlot && getSessionState(matchingSlot) !== "active") {
       return toast.error(
         getSessionState(matchingSlot) === "closed"
           ? "This session is closed."
-          : "Start today's checkup session before starting a patient's checkup."
+          : labels.startBlocked
       );
     }
 
@@ -521,12 +574,14 @@ export default function TeamDashboard({ role = "staff" }) {
       });
 
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result?.error || "Unable to start checkup.");
+      if (!response.ok) {
+        throw new Error(result?.error || `Unable to start ${labels.actionName}.`);
+      }
 
       await Promise.all([loadTodayCustomers(), loadCustomers()]);
-      toast.success("Checkup started.");
+      toast.success(`${labels.actionNameCap} started.`);
     } catch (error) {
-      toast.error(error.message || "Unable to start checkup.");
+      toast.error(error.message || `Unable to start ${labels.actionName}.`);
     } finally {
       setUpdatingCustomerId("");
     }
@@ -555,13 +610,15 @@ export default function TeamDashboard({ role = "staff" }) {
       });
 
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result?.error || "Unable to complete checkup.");
+      if (!response.ok) {
+        throw new Error(result?.error || `Unable to complete ${labels.actionName}.`);
+      }
 
       setConfirmComplete(null);
       await Promise.all([loadTodayCustomers(), loadCustomers()]);
-      toast.success("Patient checkup marked as complete.");
+      toast.success(labels.completeToast);
     } catch (error) {
-      toast.error(error.message || "Unable to complete checkup.");
+      toast.error(error.message || `Unable to complete ${labels.actionName}.`);
     } finally {
       setUpdatingCustomerId("");
     }
@@ -676,14 +733,14 @@ export default function TeamDashboard({ role = "staff" }) {
       return toast.error("This session has been closed for the selected date.");
     }
     if (!bookingForm.patientName?.trim()) {
-      return toast.error("Please enter patient name.");
+      return toast.error(`Please enter ${labels.entityLower} name.`);
     }
 
     setBookingLoading(true);
 
     try {
       const actorId = profile?._id || profile?.id || profile?.userId || "";
-      const actorName = profile?.name || (isDoctor ? "Doctor" : "Staff");
+      const actorName = profile?.name || roleLabel;
 
       const payload = {
         role,
@@ -718,9 +775,9 @@ export default function TeamDashboard({ role = "staff" }) {
         userName: actorName,
         createdBy: { id: actorId, name: actorName, role },
         isDoctorCreated: isDoctor,
-        bookingSource: isDoctor ? "doctor" : "staff",
-        serviceName: "Consultation",
-        service: "General Consultation",
+        bookingSource: role,
+        serviceName: labels.serviceName,
+        service: labels.service,
       };
 
       const response = await fetch(API.customers, {
@@ -736,7 +793,7 @@ export default function TeamDashboard({ role = "staff" }) {
       }
 
       toast.success(
-        `Patient booked successfully!${result?.tokenNumber ? ` Token: ${result.tokenNumber}` : ""}`
+        `${isDoctor ? "Patient" : "Customer"} booked successfully!${result?.tokenNumber ? ` Token: ${result.tokenNumber}` : ""}`
       );
       setBookingModalOpen(false);
       await Promise.all([loadCustomers(), loadTodayCustomers()]);
@@ -819,31 +876,37 @@ export default function TeamDashboard({ role = "staff" }) {
 
   const navItems = [
     { id: "overview", label: "Overview", icon: LayoutDashboard },
-    { id: "bookings", label: isDoctor ? "Patient queue" : "Bookings", icon: Users },
-    ...(isDoctor
-      ? [{ id: "today-checkup", label: "Today's Checkup", icon: Stethoscope }]
-      : []),
+    { id: "bookings", label: labels.bookingsNav, icon: Users },
+    {
+      id: "today-checkup",
+      label: labels.todayNav,
+      icon: isDoctor ? Stethoscope : CalendarClock,
+    },
     { id: "profile", label: "My profile", icon: UserRound },
   ];
 
   if (loadingInitial && !profile) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+      <div
+        className={`flex min-h-screen items-center justify-center px-4 ${theme.loaderBg}`}
+      >
         <div className="text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-100 text-violet-700">
+          <div
+            className={`mx-auto flex h-14 w-14 items-center justify-center rounded-2xl ${theme.loaderIconWrap}`}
+          >
             <LoaderCircle className="animate-spin" size={27} />
           </div>
           <p className="mt-4 text-sm font-semibold text-slate-700">
             Preparing your dashboard...
           </p>
-          <p className="mt-1 text-xs text-slate-500">Loading your profile and schedule</p>
+          <p className="mt-1 text-xs text-slate-500">{theme.loaderSubtitle}</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#f7f8fc] text-slate-800">
+    <div className={`min-h-screen text-slate-800 ${theme.pageBg}`}>
       <Sidebar
         mobileMenuOpen={mobileMenuOpen}
         setMobileMenuOpen={setMobileMenuOpen}
@@ -852,6 +915,7 @@ export default function TeamDashboard({ role = "staff" }) {
         navigate={navigate}
         profile={profile}
         roleLabel={roleLabel}
+        isDoctor={isDoctor}
         handleLogout={handleLogout}
         loggingOut={loggingOut}
       />
@@ -887,14 +951,19 @@ export default function TeamDashboard({ role = "staff" }) {
           )}
 
           {notice && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+            <div
+              className={`flex items-center gap-2 rounded-xl border p-3 text-sm ${theme.noticeBox}`}
+            >
               <CheckCircle2 size={17} />
               {notice}
             </div>
           )}
 
-          {isDoctor && activeView === "today-checkup" && (
+          {/* Available for both doctor and staff with role-specific styling & labels */}
+          {activeView === "today-checkup" && (
             <TodayCheckupView
+              isDoctor={isDoctor}
+              role={role}
               todaySlots={todaySlots}
               isTodayHoliday={isTodayHoliday}
               getTodaySessionPatients={getTodaySessionPatients}
@@ -981,14 +1050,13 @@ export default function TeamDashboard({ role = "staff" }) {
             onSubmit={handleBookPatient}
           />
 
-          {isDoctor && (
-            <ConfirmCompleteModal
-              customer={confirmComplete}
-              updatingCustomerId={updatingCustomerId}
-              onClose={() => setConfirmComplete(null)}
-              onConfirm={completeCheckup}
-            />
-          )}
+          <ConfirmCompleteModal
+            isDoctor={isDoctor}
+            customer={confirmComplete}
+            updatingCustomerId={updatingCustomerId}
+            onClose={() => setConfirmComplete(null)}
+            onConfirm={completeCheckup}
+          />
 
           <Footer />
         </main>

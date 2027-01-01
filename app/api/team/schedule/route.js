@@ -9,33 +9,35 @@ const TEAM_ROLES = ["doctor", "staff"];
 const CATEGORY_CONFIG = {
   clinic: {
     collection: "clinics",
-    idFields: ["clinicId"],
+    idField: "clinicId",
   },
   saloon: {
     collection: "saloons",
-    idFields: ["saloonId", "salonId"],
+    idField: "storeId",
   },
   salon: {
     collection: "saloons",
-    idFields: ["saloonId", "salonId"],
+    idField: "storeId",
   },
   "beauty-parlour": {
     collection: "parlour",
-    idFields: ["parlourId", "beautyParlourId"],
+    idField: "storeId",
   },
   "beauty-parlor": {
     collection: "parlour",
-    idFields: ["parlourId", "beautyParlourId"],
+    idField: "storeId",
   },
   diagnostic: {
     collection: "diagnostic",
-    idFields: ["diagnosticId"],
+    idField: "storeId",
   },
   "diagnostic-centre": {
     collection: "diagnostic",
-    idFields: ["diagnosticId"],
+    idField: "storeId",
   },
 };
+
+const BUSINESS_ID_FIELDS = ["clinicId", "storeId"];
 
 const PROTECTED_BOOKING_STATUSES = [
   "completed",
@@ -98,7 +100,13 @@ function normalizeSchedule(schedule = {}) {
           : [];
 
       const slots = rawSlots
-        .filter((slot) => slot && typeof slot === "object" && (slot.open || slot.start) && (slot.close || slot.end))
+        .filter(
+          (slot) =>
+            slot &&
+            typeof slot === "object" &&
+            (slot.open || slot.start) &&
+            (slot.close || slot.end)
+        )
         .map((slot) => ({
           open: slot.open || slot.start || "",
           close: slot.close || slot.end || "",
@@ -172,7 +180,10 @@ function getBookingWeekday(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
 
   const parsed = new Date(`${value}T00:00:00.000Z`);
-  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.toISOString().slice(0, 10) !== value
+  ) {
     return null;
   }
 
@@ -212,7 +223,9 @@ function getBookingIdentityFilter(member, role) {
 async function updateScheduleAffectedBookings(db, member, newSchedule, role) {
   const bookingsCollection = db.collection("bookings");
   const bookingIdentityFilter = getBookingIdentityFilter(member, role);
-  const existingBookings = await bookingsCollection.find(bookingIdentityFilter).toArray();
+  const existingBookings = await bookingsCollection
+    .find(bookingIdentityFilter)
+    .toArray();
 
   const affectedIds = [];
 
@@ -220,11 +233,14 @@ async function updateScheduleAffectedBookings(db, member, newSchedule, role) {
     const weekday = getBookingWeekday(booking.date);
     if (!weekday) continue;
 
-    const daySchedule = newSchedule?.[weekday] ?? newSchedule?.[weekday.toLowerCase()];
+    const daySchedule =
+      newSchedule?.[weekday] ?? newSchedule?.[weekday.toLowerCase()];
     const availableSlots =
       daySchedule?.active === false
         ? []
-        : (daySchedule?.slots || []).filter((s) => s.active !== false && s.open && s.close);
+        : (daySchedule?.slots || []).filter(
+            (s) => s.active !== false && s.open && s.close
+          );
 
     if (!bookingSlotMatchesSchedule(booking, availableSlots)) {
       affectedIds.push(booking._id);
@@ -259,7 +275,11 @@ function buildMemberQuery(userId, email, role) {
   }
 
   if (userId) {
-    identityConditions.push({ _id: userId }, { userId }, { teamMemberId: userId });
+    identityConditions.push(
+      { _id: userId },
+      { userId },
+      { teamMemberId: userId }
+    );
   }
 
   if (email) {
@@ -279,47 +299,31 @@ async function findBusiness(db, member) {
   const config = CATEGORY_CONFIG[category];
   if (!config) return null;
 
-  const collection = db.collection(config.collection);
-  let businessId = null;
+  const rawId =
+    member[config.idField] ??
+    BUSINESS_ID_FIELDS.map((field) => member[field]).find(
+      (value) => value != null && String(value).trim()
+    );
 
-  for (const field of config.idFields) {
-    if (member[field]) {
-      businessId = member[field];
-      break;
-    }
-  }
+  if (!rawId) return null;
 
-  if (!businessId) {
-    const possibleFields = [
-      "clinicId",
-      "saloonId",
-      "salonId",
-      "parlourId",
-      "beautyParlourId",
-      "diagnosticId",
-      "businessId",
-    ];
-    for (const field of possibleFields) {
-      if (member[field]) {
-        businessId = member[field];
-        break;
-      }
-    }
-  }
-
-  if (!businessId) return null;
-
-  const idString = String(businessId);
+  const idString = String(rawId).trim();
   const idConditions = validId(idString)
-    ? [{ _id: new ObjectId(idString) }, { _id: idString }]
-    : [{ _id: idString }];
+    ? [
+        { _id: new ObjectId(idString) },
+        { _id: idString },
+        { [config.idField]: new ObjectId(idString) },
+        { [config.idField]: idString },
+      ]
+    : [{ _id: idString }, { [config.idField]: idString }];
 
-  return collection.findOne(
+  return db.collection(config.collection).findOne(
     { $or: idConditions },
     {
       projection: {
         name: 1,
         clinicName: 1,
+        storeName: 1,
         businessName: 1,
         saloonName: 1,
         salonName: 1,
@@ -333,6 +337,7 @@ function getBusinessName(business) {
   return (
     business?.name ||
     business?.clinicName ||
+    business?.storeName ||
     business?.businessName ||
     business?.saloonName ||
     business?.salonName ||
@@ -377,6 +382,7 @@ export async function GET(request) {
       return json({ error: "Team member not found" }, 404);
     }
 
+    const isDoctor = role === "doctor";
     const business = await findBusiness(db, member);
     const businessName = getBusinessName(business);
 
@@ -396,6 +402,10 @@ export async function GET(request) {
         duration: member.duration ?? "",
         fee: member.fee ?? member.charge ?? "",
         bookingCharge: member.bookingCharge ?? "",
+        clinicId: isDoctor && member.clinicId ? String(member.clinicId) : "",
+        clinicName: isDoctor ? businessName : "",
+        storeId: !isDoctor && member.storeId ? String(member.storeId) : "",
+        storeName: !isDoctor ? businessName : "",
         businessName,
         services: Array.isArray(member.services) ? member.services : [],
         holidays: Array.isArray(member.holidayDates) ? member.holidayDates : [],
@@ -420,7 +430,9 @@ export async function PUT(request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const role = String(body.role || searchParams.get("role") || "").trim().toLowerCase();
+    const role = String(body.role || searchParams.get("role") || "")
+      .trim()
+      .toLowerCase();
     const sessionRole = String(session.user.role || "").trim().toLowerCase();
 
     if (!TEAM_ROLES.includes(role)) {
@@ -431,7 +443,11 @@ export async function PUT(request) {
       return json({ error: "Forbidden: role mismatch" }, 403);
     }
 
-    if (!body.schedule || typeof body.schedule !== "object" || Array.isArray(body.schedule)) {
+    if (
+      !body.schedule ||
+      typeof body.schedule !== "object" ||
+      Array.isArray(body.schedule)
+    ) {
       return json({ error: "Schedule payload is required" }, 400);
     }
 
@@ -487,7 +503,9 @@ export async function DELETE(request) {
     const { searchParams } = new URL(request.url);
     const body = await request.json().catch(() => ({}));
 
-    const role = String(body?.role || searchParams.get("role") || "").trim().toLowerCase();
+    const role = String(body?.role || searchParams.get("role") || "")
+      .trim()
+      .toLowerCase();
     const sessionRole = String(session.user.role || "").trim().toLowerCase();
 
     if (!TEAM_ROLES.includes(role)) {
@@ -511,8 +529,6 @@ export async function DELETE(request) {
 
     const currentSchedule = normalizeSchedule(member.schedule);
 
-    // If day is provided, remove either a specific slotIndex or all slots for that day.
-    // If no day is provided, clear the entire weekly schedule.
     if (dayParam) {
       const matchedDay = Object.keys(currentSchedule).find(
         (d) => d.toLowerCase() === dayParam.toLowerCase()
@@ -522,7 +538,11 @@ export async function DELETE(request) {
         return json({ error: "Invalid day provided" }, 400);
       }
 
-      if (slotIndexRaw !== undefined && slotIndexRaw !== null && slotIndexRaw !== "") {
+      if (
+        slotIndexRaw !== undefined &&
+        slotIndexRaw !== null &&
+        slotIndexRaw !== ""
+      ) {
         const slotIndex = Number(slotIndexRaw);
         if (!Number.isInteger(slotIndex) || slotIndex < 0) {
           return json({ error: "Invalid slot index" }, 400);

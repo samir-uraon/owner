@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useRef, useState } from "react";
@@ -11,51 +10,64 @@ export default function MobileLogin() {
 
   const started = useRef(false);
 
-const handleGoogleLogin = async () => {
-  if (loading) return;
+  const handleGoogleLogin = async () => {
+    if (loading) return;
 
-  setLoading(true);
-  setError("");
+    setLoading(true);
+    setError("");
 
-  try {
-    // Read the role passed by the React Native app
-    const params = new URLSearchParams(window.location.search);
-    const requestedRole = params.get("role")?.toLowerCase();
+    try {
+      // Read the role passed by the React Native app
+      const params = new URLSearchParams(window.location.search);
+      const requestedRole = params.get("role")?.toLowerCase();
 
-    const role = ["owner", "doctor", "staff"].includes(requestedRole)
-      ? requestedRole
-      : "owner";
+      const role = ["owner", "doctor", "staff"].includes(requestedRole || "")
+        ? requestedRole
+        : "owner";
 
-    // Save role for the NextAuth callbacks
-    document.cookie = [
-      `zeriy_login_role=${role}`,
-      "Path=/",
-      "Max-Age=600",
-      "SameSite=Lax",
-      "Secure",
-    ].join("; ");
+      // Only add Secure on HTTPS so it also works on local HTTP testing
+      const isHttps = window.location.protocol === "https:";
+      document.cookie = [
+        `zeriy_login_role=${role}`,
+        "Path=/",
+        "Max-Age=600",
+        "SameSite=Lax",
+        ...(isHttps ? ["Secure"] : []),
+      ].join("; ");
 
-    // Use the same domain that served this mobile-login page
-    const callbackUrl = `${window.location.origin}/api/mobile-auth/complete`;
-
-    await signIn("google", {
-      callbackUrl,
-      redirect: true,
-    });
-  } catch (err) {
-    console.error("Mobile Google login error:", err);
-    setError("Google login failed. Please try again.");
-    setLoading(false);
-    started.current = false;
-  }
-};
+      // Use relative path so NextAuth never rejects callbackUrl due to origin mismatch
+      await signIn("google", {
+        callbackUrl: "/api/mobile-auth/complete",
+        redirect: true,
+      });
+    } catch (err) {
+      console.error("Mobile Google login error:", err);
+      setError("Google login failed. Please try again.");
+      setLoading(false);
+      started.current = false;
+    }
+  };
 
   // Automatically start Google login when the app opens this page
+  // and reset loading state if the user hits Back (bfcache)
   useEffect(() => {
-    if (started.current) return;
+    const handlePageShow = (e) => {
+      if (e.persisted) {
+        setLoading(false);
+        started.current = false;
+      }
+    };
 
-    started.current = true;
-    handleGoogleLogin();
+    window.addEventListener("pageshow", handlePageShow);
+
+    if (!started.current) {
+      started.current = true;
+      handleGoogleLogin();
+    }
+
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow);
+    };
   }, []);
 
   const handleBack = () => {
@@ -65,7 +77,6 @@ const handleGoogleLogin = async () => {
   return (
     <div className="min-h-screen bg-slate-50 px-3 py-5 sm:px-6 sm:py-8">
       <div className="mx-auto w-full max-w-md">
-
         {/* Back Button */}
         <div className="mx-auto mb-5 w-full max-w-md">
           <button
@@ -94,7 +105,6 @@ const handleGoogleLogin = async () => {
 
         {/* Login Card */}
         <div className="rounded-2xl border border-slate-200 bg-white px-4 py-7 shadow-sm sm:rounded-3xl sm:p-8">
-
           {/* Header */}
           <div className="mb-7 text-center">
             <h2 className="text-xl font-black tracking-tight text-slate-900 sm:text-2xl">
@@ -109,7 +119,6 @@ const handleGoogleLogin = async () => {
           {/* Google Login Icon */}
           <div className="mb-5 flex justify-center">
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-100 bg-slate-50 shadow-sm">
-
               <svg
                 className="h-9 w-9"
                 viewBox="0 0 24 24"
@@ -132,7 +141,6 @@ const handleGoogleLogin = async () => {
                   d="M12 6.28c1.43 0 2.71.49 3.72 1.46l2.79-2.79C16.84 3.43 14.63 2.4 12 2.4a9.75 9.75 0 0 0-8.72 5.38l3.25 2.53C7.3 8 9.46 6.28 12 6.28Z"
                 />
               </svg>
-
             </div>
           </div>
 
@@ -203,7 +211,6 @@ const handleGoogleLogin = async () => {
               💡 Login to book tokens and manage your appointments.
             </p>
           </div>
-
         </div>
       </div>
     </div>

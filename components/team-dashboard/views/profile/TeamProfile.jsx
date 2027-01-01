@@ -137,11 +137,14 @@ export default function TeamProfile({
   async function uploadProfileImage(file) {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
+      toast.error("Please choose an image file.")
       setError("Please choose an image file.");
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
+      toast.error("Image size must be 5 MB or less.");
       setError("Image size must be 5 MB or less.");
+
       return;
     }
 
@@ -170,6 +173,8 @@ export default function TeamProfile({
       toast.success("Image Uploaded!");
       setSuccess("Image uploaded. Save your profile to apply changes.");
     } catch (uploadError) {
+          toast.error(uploadError.message || "Unable to upload image.");
+
       setError(uploadError.message || "Unable to upload image.");
     } finally {
       setUploading(false);
@@ -181,10 +186,12 @@ export default function TeamProfile({
     if (saving || uploading || !hasProfileChanges) return;
 
     if (!form.name.trim()) {
+    toast.error("Please enter your name.");
       setError("Please enter your name.");
       return;
     }
     if (!isDoctor && form.services.some((s) => !s.name.trim())) {
+            toast.error("Please enter a name for every staff service.");
       setError("Please enter a name for every staff service.");
       return;
     }
@@ -192,6 +199,8 @@ export default function TeamProfile({
       isDoctor &&
       (form.fee === "" || !Number.isFinite(Number(form.fee)) || Number(form.fee) < 0)
     ) {
+            toast.error("Please enter a valid consultation charge.");
+
       setError("Please enter a valid consultation charge.");
       return;
     }
@@ -260,6 +269,8 @@ export default function TeamProfile({
       setEditing(false);
       toast.success("Profile saved successfully");
     } catch (saveError) {
+          toast.error(saveError.message || "Unable to save changes.");
+  
       setError(saveError.message || "Unable to save changes.");
     } finally {
       setSaving(false);

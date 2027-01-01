@@ -14,10 +14,30 @@ const SESSION_COOKIE_NAMES = [
 ];
 
 export async function GET(req) {
-  const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
-  const token = await getToken({ req, secret });
-
   try {
+    const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
+
+    // 1. Detect the exact session cookie Chrome received first (handles v4 and v5)
+    const cookieName = SESSION_COOKIE_NAMES.find(
+      (name) =>
+        req.cookies.get(name)?.value || req.cookies.get(`${name}.0`)?.value
+    );
+
+    if (!cookieName) {
+      return NextResponse.json(
+        { error: "Session cookie not found." },
+        { status: 401 }
+      );
+    }
+
+    // 2. Pass cookieName & secureCookie explicitly so getToken always finds it
+    const token = await getToken({
+      req,
+      secret,
+      cookieName,
+      secureCookie: cookieName.startsWith("__Secure-"),
+    });
+
     if (!token) {
       return NextResponse.json(
         { error: "Not authenticated. Please sign in again." },
@@ -30,18 +50,6 @@ export async function GET(req) {
     if (!userId) {
       return NextResponse.json(
         { error: "User ID missing from session." },
-        { status: 401 }
-      );
-    }
-
-    // Which session cookie did Chrome actually receive? (differs between v4 and v5)
-    const cookieName = SESSION_COOKIE_NAMES.find(
-      (name) => req.cookies.get(name)?.value || req.cookies.get(`${name}.0`)?.value
-    );
-
-    if (!cookieName) {
-      return NextResponse.json(
-        { error: "Session cookie not found." },
         { status: 401 }
       );
     }
@@ -73,21 +81,24 @@ export async function GET(req) {
     // base64url is URL-safe, so no extra escaping is needed
     const link = `${APP_CALLBACK}?code=${code}`;
 
-    // Return an HTML page (not a 302): Chrome blocks silent redirects to custom schemes,
-    // but allows a script navigation and, as a fallback, a tapped link.
+    // Immediate redirect via meta refresh + window.location.replace (no setTimeout),
+    // with a manual button fallback if the browser blocks automatic custom-scheme navigation.
     const html = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
+  <meta http-equiv="refresh" content="0;url=${link}">
   <title>Returning to Zeriy</title>
 </head>
 <body style="font-family:system-ui,sans-serif;text-align:center;padding:56px 24px;background:#f8fafc;color:#0f172a">
   <h2 style="margin:0 0 8px">Login successful</h2>
   <p style="color:#64748b;margin:0 0 28px">Returning to the Zeriy-Owner app…</p>
   <a href="${link}" style="display:inline-block;padding:14px 32px;background:#6C3CE9;color:#fff;border-radius:12px;font-weight:600;text-decoration:none">Open Zeriy</a>
-  <script>setTimeout(function(){ window.location.href = ${JSON.stringify(link)}; }, 300);</script>
+  <script>
+    window.location.replace(${JSON.stringify(link)});
+  </script>
 </body>
 </html>`;
 
